@@ -1,0 +1,19 @@
+# Python
+.venv
+__pycache__
+*.pyc
+.env
+
+# Vector DB
+vector_db
+
+# Node
+node_modules
+policy-ui/node_modules
+
+# React build
+policy-ui/build
+
+# OS
+.DS_Store
+Thumbs.db
