@@ -21,6 +21,14 @@ def _unique_file_name(file_name: str) -> str:
     return f"{int(time.time() * 1000)}_{clean_name}"
 
 
+def _looks_like_pdf(path: str | Path) -> bool:
+    try:
+        with open(path, "rb") as file_handle:
+            return file_handle.read(5) == b"%PDF-"
+    except Exception:
+        return False
+
+
 def download_pdf(url: str, file_name: str = "document.pdf", target_dir: str | Path = TEMP_FOLDER):
     if not url:
         raise ValueError("A document URL is required.")
@@ -38,6 +46,12 @@ def download_pdf(url: str, file_name: str = "document.pdf", target_dir: str | Pa
                 for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if chunk:
                         file_handle.write(chunk)
+
+        if not download_path.exists() or download_path.stat().st_size == 0:
+            raise RuntimeError("Downloaded PDF is empty.")
+
+        if not _looks_like_pdf(download_path):
+            raise RuntimeError("Downloaded file is not a valid PDF.")
     except Exception as exc:
         cleanup_file(download_path)
         logger.exception("Failed to download PDF from %s", url)

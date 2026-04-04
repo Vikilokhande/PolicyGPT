@@ -30,20 +30,43 @@ from backend.services.document_service import (
     get_document_by_filename,
     get_document_by_id,
     get_documents_by_ids,
+    get_document_by_original_filename,
 )
 
 logger = logging.getLogger(__name__)
 RAG_LOG_PATH = Path("rag.log")
 VECTOR_DB_DIR = "vector_db"
 VECTOR_COLLECTION_NAME = "docktalk_assistant"
-TOP_K_CANDIDATES = 12
-TOP_K_RESULTS = 8
+TOP_K_CANDIDATES = 18
+TOP_K_RESULTS = 10
 RAW_VECTOR_LOG_LIMIT = 10
 VECTOR_DB_LOCK = RLock()
 VECTOR_CACHE_VERSION = 0
 VECTOR_SYNC_VALIDATED = False
 VECTOR_FILTERS_BROKEN = False
 MANAGEMENT_ROLE_ALIASES = {"management", "admin", "hr"}
+QUERY_STOPWORDS = {
+    "about",
+    "does",
+    "from",
+    "have",
+    "into",
+    "only",
+    "policy",
+    "section",
+    "tell",
+    "that",
+    "their",
+    "there",
+    "these",
+    "this",
+    "what",
+    "when",
+    "where",
+    "which",
+    "with",
+    "your",
+}
 
 template = """
 You are a company document assistant.
@@ -148,6 +171,36 @@ def normalize_text(value: str) -> str:
 
 def extract_terms(value: str):
     return [term for term in normalize_text(value).split() if len(term) > 2]
+
+
+def significant_terms(value: str):
+    return [term for term in extract_terms(value) if term not in QUERY_STOPWORDS]
+
+
+def _flexible_phrase_match(terms, normalized_text: str, *, gap_limit: int = 2) -> bool:
+    if len(terms) < 2 or not normalized_text:
+        return False
+
+    pattern = rf"\b{re.escape(terms[0])}\b"
+
+    for term in terms[1:]:
+        pattern += rf"(?:\s+\w+){{0,{gap_limit}}}\s+\b{re.escape(term)}\b"
+
+    return re.search(pattern, normalized_text) is not None
+
+
+def phrase_match_size(query_terms, normalized_text: str, *, gap_limit: int = 2) -> int:
+    if len(query_terms) < 2 or not normalized_text:
+        return 0
+
+    max_size = min(4, len(query_terms))
+
+    for size in range(max_size, 1, -1):
+        for start in range(0, len(query_terms) - size + 1):
+            if _flexible_phrase_match(query_terms[start:start + size], normalized_text, gap_limit=gap_limit):
+                return size
+
+    return 0
 
 
 def infer_access_from_source(source: str) -> str:
@@ -303,6 +356,7 @@ def matches_chunk_scope(
 
 def keyword_score(question: str, document) -> int:
     query_terms = set(extract_terms(question))
+    ranked_terms = significant_terms(question)
 
     if not query_terms:
         return 0
@@ -310,12 +364,24 @@ def keyword_score(question: str, document) -> int:
     normalized_source_name = normalize_text(document.metadata.get("source_name", ""))
     source_terms = set(normalized_source_name.split())
     page_text = normalize_text(document.page_content)
+    page_terms = set(page_text.split())
 
     exact_source_matches = len(query_terms & source_terms)
     source_matches = sum(1 for term in query_terms if term in normalized_source_name)
     content_matches = sum(1 for term in query_terms if term in page_text)
+    exact_content_matches = len(set(ranked_terms) & page_terms)
+    phrase_hits = phrase_match_size(ranked_terms, page_text, gap_limit=2)
+    source_phrase_hits = phrase_match_size(ranked_terms, normalized_source_name, gap_limit=1)
 
-    return exact_source_matches * 50 + source_matches * 20 + content_matches
+    score = exact_source_matches * 50 + source_matches * 20 + content_matches
+    score += exact_content_matches * 12
+    score += phrase_hits * 90
+    score += source_phrase_hits * 45
+
+    if ranked_terms and exact_content_matches == len(set(ranked_terms)):
+        score += 120
+
+    return score
 
 
 def lexical_candidates(
@@ -330,6 +396,7 @@ def lexical_candidates(
         for chunk in get_policy_chunks()
         if matches_chunk_scope(chunk, user_role, scope, document_id, user_id)
     ]
+    lexical_limit = max(TOP_K_CANDIDATES * 2, 24)
 
     ranked = sorted(
         ((chunk, keyword_score(question, chunk)) for chunk in chunks),
@@ -337,7 +404,7 @@ def lexical_candidates(
         reverse=True,
     )
 
-    return [chunk for chunk, score in ranked[:TOP_K_CANDIDATES] if score > 0]
+    return [chunk for chunk, score in ranked[:lexical_limit] if score > 0]
 
 
 @lru_cache(maxsize=1)
@@ -551,25 +618,43 @@ def _normalize_preview(text: str, limit: int = 180) -> str:
     return f"{normalized[:limit].rstrip()}..."
 
 
-def merge_retrieved_documents(vector_matches, lexical_matches):
-    merged = []
-    seen = set()
+def merge_retrieved_documents(question: str, vector_matches, lexical_matches):
+    ranked_candidates = {}
 
-    for document, _score in sorted(vector_matches, key=lambda item: float(item[1])):
+    for document, score in vector_matches:
         key = candidate_key(document)
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(document)
+        entry = ranked_candidates.setdefault(
+            key,
+            {
+                "document": document,
+                "vector_score": None,
+                "keyword_score": 0,
+            },
+        )
+        entry["vector_score"] = float(score) if entry["vector_score"] is None else min(entry["vector_score"], float(score))
+        entry["keyword_score"] = max(entry["keyword_score"], keyword_score(question, document))
 
     for document in lexical_matches:
         key = candidate_key(document)
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(document)
+        entry = ranked_candidates.setdefault(
+            key,
+            {
+                "document": document,
+                "vector_score": None,
+                "keyword_score": 0,
+            },
+        )
+        entry["keyword_score"] = max(entry["keyword_score"], keyword_score(question, document))
 
-    return merged[:TOP_K_RESULTS]
+    ranked = sorted(
+        ranked_candidates.values(),
+        key=lambda item: (
+            -item["keyword_score"],
+            item["vector_score"] if item["vector_score"] is not None else float("inf"),
+        ),
+    )
+
+    return [item["document"] for item in ranked[:TOP_K_RESULTS]]
 
 
 def unfiltered_vector_candidates(vector_db, question: str, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
@@ -766,7 +851,7 @@ def _retrieve_documents_cached(
         filtered_vector_count=len(candidates),
         top_matches=candidate_debug_payload(candidates),
     )
-    final_documents = merge_retrieved_documents(candidates, lexical)
+    final_documents = merge_retrieved_documents(question, candidates, lexical)
 
     final_context_length = sum(len(document.page_content or "") for document in final_documents)
     log_event(
@@ -901,7 +986,11 @@ def document_record_for_result(document, db: Session | None = None, record_map=N
 
         source = document.metadata.get("source")
         if source:
-            return get_document_by_filename(Path(source).name, db=db)
+            source_name = Path(source).name
+            return get_document_by_filename(source_name, db=db) or get_document_by_original_filename(
+                source_name,
+                db=db,
+            )
     except Exception:
         logger.exception("Could not resolve document metadata for query result.")
 

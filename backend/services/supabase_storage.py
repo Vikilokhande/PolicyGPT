@@ -52,6 +52,41 @@ def _get_client():
     return create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
+def _upload_response_is_valid(upload_response, expected_name: str) -> bool:
+    if upload_response is None:
+        return True
+
+    if isinstance(upload_response, dict):
+        if upload_response.get("error"):
+            return False
+
+        resolved_name = (
+            upload_response.get("path")
+            or upload_response.get("fullPath")
+            or upload_response.get("full_path")
+            or upload_response.get("Key")
+        )
+        if resolved_name:
+            return Path(str(resolved_name)).name == expected_name
+
+        return True
+
+    response_error = getattr(upload_response, "error", None)
+    if response_error:
+        return False
+
+    resolved_name = (
+        getattr(upload_response, "path", None)
+        or getattr(upload_response, "fullPath", None)
+        or getattr(upload_response, "full_path", None)
+        or getattr(upload_response, "key", None)
+    )
+    if resolved_name:
+        return Path(str(resolved_name)).name == expected_name
+
+    return True
+
+
 def upload_pdf(file_bytes: bytes, file_name: str):
     original_name = _validate_pdf_filename(file_name)
     _validate_pdf_payload(file_bytes)
@@ -60,7 +95,7 @@ def upload_pdf(file_bytes: bytes, file_name: str):
     client = _get_client()
 
     try:
-        client.storage.from_(SUPABASE_BUCKET).upload(
+        upload_response = client.storage.from_(SUPABASE_BUCKET).upload(
             path=storage_name,
             file=file_bytes,
             file_options={
@@ -68,6 +103,8 @@ def upload_pdf(file_bytes: bytes, file_name: str):
                 "upsert": False,
             },
         )
+        if not _upload_response_is_valid(upload_response, storage_name):
+            raise SupabaseStorageError("Supabase upload response did not confirm the stored file.")
         public_url = client.storage.from_(SUPABASE_BUCKET).get_public_url(storage_name)
     except Exception as exc:
         logger.exception("Supabase upload failed for %s", original_name)

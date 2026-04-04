@@ -11,6 +11,7 @@ from backend.config import TEMP_FOLDER
 from backend.services.document_loader import cleanup_file, download_pdf
 from backend.services.document_service import (
     get_document_by_filename,
+    get_document_by_original_filename,
     list_documents_for_processing,
     sync_embedding_results,
 )
@@ -138,6 +139,9 @@ def _get_processing_source(document):
 def _load_pdf_pages(document):
     source_path, temporary_path = _get_processing_source(document)
     context = get_document_context(document.id, filename=document.filename)
+    document_scope = context.get("document_scope") or document.document_type or "policy"
+    owner_id = str(document.uploaded_by or context.get("user_id") or "")
+    user_id = owner_id if document_scope == "user_upload" else ""
 
     try:
         pages = PyPDFLoader(str(source_path)).load()
@@ -154,10 +158,10 @@ def _load_pdf_pages(document):
         page.metadata["filename"] = document.filename
         page.metadata["document_id"] = str(document.id)
         page.metadata["document_filename"] = document.filename
-        page.metadata["user_id"] = context.get("user_id", "")
-        page.metadata["uploaded_by"] = context.get("user_id", "")
-        page.metadata["document_scope"] = context.get("document_scope", "policy")
-        page.metadata["document_type"] = context.get("document_scope", "policy")
+        page.metadata["user_id"] = user_id
+        page.metadata["uploaded_by"] = owner_id
+        page.metadata["document_scope"] = document_scope
+        page.metadata["document_type"] = document.document_type or document_scope
         page.metadata["storage_backend"] = document.storage_backend
         page.metadata["source_url"] = document.url or ""
 
@@ -207,7 +211,7 @@ def _resolve_source_path(source_path: str):
     if source.exists():
         return source, None
 
-    document = get_document_by_filename(source.name)
+    document = get_document_by_filename(source.name) or get_document_by_original_filename(source.name)
 
     if not document:
         return None, None

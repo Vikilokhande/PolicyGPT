@@ -37,7 +37,9 @@ from backend.db import Base, engine, ensure_policy_documents_schema, get_db
 from backend.models import ChatHistory, Document, User
 from backend.pdf_utils import HIGHLIGHTS_DIR, store_uploaded_pdf
 from backend.routes.auth import get_current_user, router as auth_router
+from backend.services.document_loader import cleanup_file
 from backend.services.document_service import upsert_document, update_embedding_result
+from backend.services.supabase_storage import delete_pdf
 from backend.services.vector_context import register_document_context
 
 load_dotenv()
@@ -59,6 +61,28 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.mount("/highlights", StaticFiles(directory=str(HIGHLIGHTS_DIR)), name="highlights")
+
+
+def _cleanup_failed_upload(stored_document: dict):
+    local_path = stored_document.get("local_path")
+    if local_path:
+        cleanup_file(local_path)
+
+    if stored_document.get("storage_backend") != "supabase":
+        return
+
+    stored_filename = stored_document.get("stored_filename")
+    if not stored_filename:
+        return
+
+    try:
+        delete_pdf(stored_filename)
+    except Exception:
+        logger.warning(
+            "Could not remove orphaned uploaded file %s from Supabase.",
+            stored_filename,
+            exc_info=True,
+        )
 
 
 @app.on_event("startup")
@@ -411,9 +435,10 @@ async def upload(
         logger.exception("Failed to store uploaded document %s", file.filename)
         raise HTTPException(status_code=500, detail="Failed to store uploaded PDF.") from exc
 
+    user_role = normalize_role(current_user.role)
+    document_type = "policy" if user_role == "management" else "user_upload"
+
     try:
-        user_role = normalize_role(current_user.role)
-        document_type = "policy" if user_role == "management" else "user_upload"
         document_record = upsert_document(
             filename=stored_document["stored_filename"],
             original_filename=stored_document["original_filename"],
@@ -430,6 +455,13 @@ async def upload(
 
         db.commit()
         db.refresh(document_record)
+    except Exception as exc:
+        db.rollback()
+        _cleanup_failed_upload(stored_document)
+        logger.exception("Upload processing failed for %s", file.filename)
+        raise HTTPException(status_code=500, detail="Failed to save uploaded document metadata.") from exc
+
+    try:
         update_embedding_result(
             document_record.filename,
             embedding_status="processing",
@@ -438,6 +470,15 @@ async def upload(
         )
         db.commit()
         db.refresh(document_record)
+    except Exception:
+        db.rollback()
+        logger.warning(
+            "Could not mark document %s as processing during upload.",
+            document_record.filename,
+            exc_info=True,
+        )
+
+    try:
         register_document_context(
             document_record.id,
             filename=document_record.filename,
@@ -445,18 +486,21 @@ async def upload(
             document_scope=document_type,
             user_id=current_user.id if user_role == "employee" else None,
         )
-        log_event(
-            "upload_success",
-            user_id=current_user.id,
-            role=user_role,
-            filename=document_record.filename,
-            document_id=document_record.id,
-        )
-        get_policy_chunks.cache_clear()
     except Exception:
-        db.rollback()
-        logger.exception("Upload processing failed for %s", file.filename)
-        raise
+        logger.warning(
+            "Could not register vector context for uploaded document %s.",
+            document_record.filename,
+            exc_info=True,
+        )
+
+    log_event(
+        "upload_success",
+        user_id=current_user.id,
+        role=user_role,
+        filename=document_record.filename,
+        document_id=document_record.id,
+    )
+    get_policy_chunks.cache_clear()
 
     start_document_embedding_job(
         document_record.id,
