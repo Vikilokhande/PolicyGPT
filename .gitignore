@@ -4,6 +4,7 @@ __pycache__
 *.pyc
 .env
 *.log
+*.log.*
 policy.db
 
 # Vector DB
@@ -19,3 +20,6 @@ policy-ui/build
 # OS
 .DS_Store
 Thumbs.db
+backend/temp/
+*.pdf
+vector_context.json

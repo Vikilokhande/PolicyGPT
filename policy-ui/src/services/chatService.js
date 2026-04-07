@@ -4,6 +4,14 @@ function uniqueId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function createLocalSessionId() {
+  return `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function createBackendConversationId() {
+  return uniqueId("chat");
+}
+
 function withSortedSessions(sessions) {
   return sessions
     .slice()
@@ -80,8 +88,29 @@ export function createChatSession(overrides = {}) {
   };
 }
 
+export function createLocalChatSession(overrides = {}) {
+  const now = new Date().toISOString();
+  const sessionId = overrides.id || createLocalSessionId();
+  const createdAt = overrides.createdAt || overrides.created_at || now;
+  const updatedAt = overrides.updatedAt || overrides.last_updated || overrides.updated_at || now;
+  const conversationId = overrides.conversationId || overrides.conversation_id || "";
+
+  return {
+    id: sessionId,
+    conversationId,
+    conversation_id: conversationId,
+    title: overrides.title || "New chat",
+    createdAt,
+    created_at: createdAt,
+    updatedAt,
+    last_updated: updatedAt,
+    messages: overrides.messages || [],
+    source: "local",
+  };
+}
+
 export function createInitialChatState() {
-  const session = createChatSession();
+  const session = createLocalChatSession();
 
   return {
     sessions: [session],
@@ -98,13 +127,20 @@ function normalizeState(parsed) {
   }
 
   const sessions = withSortedSessions(
-    parsed.sessions.map((session) => ({
-      ...createChatSession(session),
-      id: session.id || uniqueId("chat"),
-      messages: Array.isArray(session.messages)
-        ? session.messages.map((message) => createChatMessage(message))
-        : [],
-    }))
+    parsed.sessions.map((session) => {
+      const normalizedSession =
+        session?.source === "local" || String(session?.id || "").startsWith("local-")
+          ? createLocalChatSession(session)
+          : createChatSession(session);
+
+      return {
+        ...normalizedSession,
+        id: normalizedSession.id || session.id || uniqueId("chat"),
+        messages: Array.isArray(session.messages)
+          ? session.messages.map((message) => createChatMessage(message))
+          : [],
+      };
+    })
   );
 
   const activeSessionId =
@@ -160,12 +196,54 @@ export function ensureActiveSession(state) {
 }
 
 export function createNewSessionState(state) {
-  const session = createChatSession();
+  const session = createLocalChatSession();
 
   return {
     ...state,
     sessions: withSortedSessions([session, ...state.sessions]),
     activeSessionId: session.id,
+  };
+}
+
+export function promoteSessionToConversation(state, sessionId, conversationId) {
+  if (!conversationId) {
+    return state;
+  }
+
+  const targetSession = state.sessions.find((session) => session.id === sessionId);
+
+  if (!targetSession) {
+    return state;
+  }
+
+  const nextSessionId = targetSession.id === conversationId ? targetSession.id : conversationId;
+  const duplicateSession = state.sessions.find(
+    (session) => session.id === nextSessionId && session.id !== targetSession.id
+  );
+
+  const sessions = withSortedSessions(
+    state.sessions
+      .filter((session) => session.id !== duplicateSession?.id)
+      .map((session) => {
+        if (session.id !== sessionId) {
+          return session;
+        }
+
+        return createChatSession({
+          ...session,
+          id: nextSessionId,
+          conversationId,
+          conversation_id: conversationId,
+          source: "history",
+        });
+      })
+  );
+
+  return {
+    ...state,
+    sessions,
+    activeSessionId:
+      state.activeSessionId === sessionId ? nextSessionId : state.activeSessionId,
   };
 }
 
@@ -180,10 +258,19 @@ export function renameSession(state, sessionId, title) {
             ...session,
             title: nextTitle,
             updatedAt: new Date().toISOString(),
+            last_updated: new Date().toISOString(),
           }
         : session
     ),
   };
+}
+
+function sessionHasInFlightMessages(session) {
+  return (session?.messages || []).some(
+    (message) =>
+      message.role === "assistant" &&
+      !["complete", "error"].includes(message.status || "complete")
+  );
 }
 
 export function deleteSession(state, sessionId) {
@@ -265,8 +352,10 @@ export function addUploadedDocument(state, documentOrFileName) {
         }
       : {
           id:
-            documentOrFileName.id ||
+            documentOrFileName.backendDocumentId ??
+            documentOrFileName.id ??
             `upload:${(documentOrFileName.name || documentOrFileName.filename || "document").toLowerCase()}`,
+          backendDocumentId: documentOrFileName.backendDocumentId ?? null,
           documentId:
             documentOrFileName.documentId ||
             documentOrFileName.filename ||
@@ -277,6 +366,7 @@ export function addUploadedDocument(state, documentOrFileName) {
           status: documentOrFileName.status || "ready",
           chunkCount: documentOrFileName.chunkCount,
           temporary: Boolean(documentOrFileName.temporary),
+          isActionable: Boolean(documentOrFileName.isActionable),
           scopeLabel: documentOrFileName.scopeLabel || "",
           addedAt: documentOrFileName.addedAt || now,
           lastReferencedAt: documentOrFileName.lastReferencedAt || now,
@@ -302,56 +392,114 @@ export function dismissDocument(state, documentId) {
   };
 }
 
-export function hydrateServerHistory(state, historyItems) {
-  if (state.historyHydrated) {
-    return ensureActiveSession(state);
-  }
+export function hydrateServerHistory(state, historyItems, options = {}) {
+  const protectedConversationIds = new Set(
+    [
+      options.protectedConversationId,
+      ...(Array.isArray(options.protectedConversationIds)
+        ? options.protectedConversationIds
+        : []),
+    ].filter(Boolean)
+  );
+  const serverGroups = new Map();
 
-  const hasLocalMessages = state.sessions.some((session) => session.messages.length > 0);
-
-  if (hasLocalMessages || !historyItems?.length) {
-    return {
-      ...state,
-      historyHydrated: true,
+  (historyItems || []).forEach((item) => {
+    const conversationId = item.conversation_id || `legacy:${item.id}`;
+    const existing = serverGroups.get(conversationId) || {
+      id: conversationId,
+      title: getSessionTitleFromText(item.conversation_title || item.question || "Recent history"),
+      createdAt: item.created_at,
+      updatedAt: item.created_at,
+      messages: [],
+      source: "history",
     };
-  }
 
-  const importedMessages = historyItems.flatMap((item) => [
-    createChatMessage({
-      id: `history-user-${item.id}`,
-      role: "user",
-      content: item.question,
-      timestamp: item.created_at,
-    }),
-    createChatMessage({
-      id: `history-assistant-${item.id}`,
-      role: "assistant",
-      content: item.answer,
-      timestamp: item.created_at,
-      sources: item.document_name ? [item.document_name] : [],
-      documentName: item.document_name || "",
-      pageNumber: item.page_number || null,
-      highlightedPdfPath: item.highlighted_pdf_path || "",
-      highlightBoxes: item.highlight_boxes || [],
-    }),
-  ]);
+    existing.title = getSessionTitleFromText(
+      item.conversation_title || existing.title || item.question || "Recent history"
+    );
+    existing.updatedAt = item.created_at || existing.updatedAt;
+    existing.messages.push(
+      createChatMessage({
+        id: `history-user-${item.id}`,
+        role: "user",
+        content: item.question,
+        timestamp: item.created_at,
+      }),
+      createChatMessage({
+        id: `history-assistant-${item.id}`,
+        role: "assistant",
+        content: item.answer,
+        timestamp: item.created_at,
+        sources: item.document_name ? [item.document_name] : [],
+        documentName: item.document_name || "",
+        pageNumber: item.page_number || null,
+        highlightedPdfPath: item.highlighted_pdf_path || "",
+        highlightBoxes: item.highlight_boxes || [],
+      })
+    );
 
-  const importedSession = createChatSession({
-    id: "history-import",
-    title: getSessionTitleFromText(historyItems[0]?.question || "Recent history"),
-    createdAt: historyItems[0]?.created_at,
-    updatedAt: historyItems[historyItems.length - 1]?.created_at,
-    messages: importedMessages,
-    source: "history",
+    serverGroups.set(conversationId, existing);
   });
+
+  const serverSessions = Array.from(serverGroups.values()).map((session) =>
+    createChatSession({
+      ...session,
+      conversationId: session.id,
+      source: "history",
+    })
+  );
+
+  const serverIds = new Set(serverSessions.map((session) => session.id));
+  const mergedSessions = [
+    ...serverSessions.map((serverSession) => {
+      const localSession = state.sessions.find(
+        (session) =>
+          session.id === serverSession.id || session.conversationId === serverSession.id
+      );
+
+      if (!localSession) {
+        return serverSession;
+      }
+
+      if (
+        protectedConversationIds.has(localSession.id) ||
+        protectedConversationIds.has(localSession.conversationId)
+      ) {
+        return localSession;
+      }
+
+      const shouldKeepLocalMessages =
+        sessionHasInFlightMessages(localSession) ||
+        (localSession.source === "local" &&
+          localSession.messages.length >= serverSession.messages.length);
+
+      return createChatSession({
+        ...localSession,
+        ...serverSession,
+        id:
+          shouldKeepLocalMessages && localSession.source === "local"
+            ? localSession.id
+            : serverSession.id,
+        conversationId: serverSession.id,
+        conversation_id: serverSession.id,
+        title: serverSession.title || localSession.title,
+        messages: shouldKeepLocalMessages ? localSession.messages : serverSession.messages,
+        source: shouldKeepLocalMessages ? localSession.source : "history",
+      });
+    }),
+    ...state.sessions.filter(
+      (session) => !serverIds.has(session.id) && !serverIds.has(session.conversationId)
+    ),
+  ];
+
+  const sessions = withSortedSessions(mergedSessions.length ? mergedSessions : state.sessions);
+  const activeSessionId =
+    sessions.find((session) => session.id === state.activeSessionId)?.id || sessions[0]?.id || "";
 
   return {
     ...state,
-    sessions: withSortedSessions([
-      importedSession,
-      ...state.sessions.filter((session) => session.messages.length > 0),
-    ]),
-    activeSessionId: importedSession.id,
+    sessions,
+    activeSessionId,
     historyHydrated: true,
   };
 }

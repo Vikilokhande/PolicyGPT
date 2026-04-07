@@ -24,7 +24,7 @@ export default function Modal({
             {subtitle ? <p>{subtitle}</p> : null}
           </div>
           <button type="button" className="modalClose" onClick={onClose} aria-label="Close">
-            ×
+            x
           </button>
         </header>
         <div className="modalContent">{children}</div>

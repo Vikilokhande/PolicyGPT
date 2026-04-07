@@ -7,6 +7,7 @@ import UnauthorizedPage from "./UnauthorizedPage";
 const EmployeeDashboard = lazy(() => import("../pages/EmployeeDashboard"));
 const AdminDashboard = lazy(() => import("../pages/AdminDashboard"));
 const HRWorkspace = lazy(() => import("../pages/HRWorkspace"));
+const HomePage = lazy(() => import("../pages/HomePage"));
 const Login = lazy(() => import("../pages/Login"));
 const Register = lazy(() => import("../pages/Register"));
 
@@ -14,7 +15,7 @@ export default function AppRoutes() {
   return (
     <Suspense fallback={<div className="loading">Loading workspace...</div>}>
       <Routes>
-        <Route path="/" element={<HomeRedirect />} />
+        <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />

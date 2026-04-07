@@ -1,11 +1,30 @@
+import { Link } from "react-router-dom";
+
 export default function EmployeeRequestsPage({ requests }) {
   return (
     <div className="compactCenterPage">
-      <div className="sectionHeading sectionHeadingCompact">
+      <div
+        className="sectionHeading sectionHeadingCompact"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 16,
+          flexWrap: "wrap",
+        }}
+      >
         <div>
           <h3>My requests</h3>
           <p>Simple request table.</p>
         </div>
+
+        <Link
+          to="/employee/hr-contact"
+          className="primaryButton"
+          style={{ textDecoration: "none" }}
+        >
+          Contact HR
+        </Link>
       </div>
 
       <div className="tablePanel">

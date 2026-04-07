@@ -1,11 +1,15 @@
 from .documents import (
+    delete_document_embeddings,
+    delete_document_vectors,
     index_uploaded_document,
     prepare_uploaded_documents,
     serialize_document,
     start_document_embedding_job,
+    start_document_reindex_job,
 )
 from .rag import (
     Query,
+    RETRIEVAL_EMPTY_MESSAGE,
     VECTOR_COLLECTION_NAME,
     configure_rag_logging,
     document_details,
@@ -16,6 +20,7 @@ from .rag import (
     get_policy_chunks,
     get_vector_db,
     log_event,
+    normalize_conversation_id,
     normalize_role,
     query_scope,
     response_headers,
@@ -27,8 +32,11 @@ from .system import validate_system, warm_runtime_dependencies
 
 __all__ = [
     "Query",
+    "RETRIEVAL_EMPTY_MESSAGE",
     "VECTOR_COLLECTION_NAME",
     "configure_rag_logging",
+    "delete_document_embeddings",
+    "delete_document_vectors",
     "document_details",
     "document_details_with_options",
     "embedding_model_name",
@@ -38,6 +46,7 @@ __all__ = [
     "get_vector_db",
     "index_uploaded_document",
     "log_event",
+    "normalize_conversation_id",
     "normalize_role",
     "prepare_uploaded_documents",
     "query_scope",
@@ -47,6 +56,7 @@ __all__ = [
     "serialize_document",
     "sources_payload",
     "start_document_embedding_job",
+    "start_document_reindex_job",
     "validate_system",
     "warm_runtime_dependencies",
 ]

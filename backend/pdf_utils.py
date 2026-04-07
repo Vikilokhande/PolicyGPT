@@ -34,8 +34,13 @@ def _display_name(file_name: str) -> str:
     return re.sub(r"^\d{10,}_", "", base_name)
 
 
+def _sanitize_pdf_filename(file_name: str) -> str:
+    # Keep the existing naming format, only replacing unsupported characters defensively.
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", Path(file_name or "").name).strip()
+
+
 def _validate_pdf_upload(file_name: str, file_bytes: bytes) -> str:
-    safe_name = Path(file_name or "").name.strip()
+    safe_name = _sanitize_pdf_filename(file_name)
 
     if not safe_name or not safe_name.lower().endswith(".pdf"):
         raise ValueError("Only PDF uploads are supported.")
@@ -47,7 +52,7 @@ def _validate_pdf_upload(file_name: str, file_bytes: bytes) -> str:
 
 
 def _save_local_pdf(file_name: str, file_bytes: bytes, *, preserve_name: bool = False):
-    clean_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(file_name).name)
+    clean_name = _sanitize_pdf_filename(file_name)
     local_name = clean_name if preserve_name else f"{int(time.time() * 1000)}_{clean_name}"
     local_path = TEMP_PROCESSING_DIR / local_name
 
@@ -168,6 +173,10 @@ def _load_pdf_pages(document):
     return pages
 
 
+def load_document_pages_for_processing(document):
+    return _load_pdf_pages(document)
+
+
 def load_documents_from_storage():
     logger.info("Loading policy documents from metadata-backed storage.")
     loaded_documents = []
@@ -222,16 +231,11 @@ def _resolve_source_path(source_path: str):
         return local_source, None
 
     if document.url:
-        try:
-            downloaded = download_pdf(
-                document.url,
-                file_name=document.filename,
-                target_dir=HIGHLIGHTS_DIR,
-            )
-            return downloaded, downloaded
-        except Exception:
-            logger.warning("Could not re-download source PDF: %s", source_path, exc_info=True)
-            return None, None
+        logger.info(
+            "Skipping remote PDF download for highlight generation; using source link fallback for %s",
+            source_path,
+        )
+        return None, None
 
     return None, None
 

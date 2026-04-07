@@ -4,7 +4,7 @@ import API, {
   getAuthHeaders,
 } from "./api";
 
-const ASK_TIMEOUT_MS = 90000;
+const ASK_TIMEOUT_MS = 180000;
 
 function parseQueryMetadata(response) {
   const rawBoxes = response.headers.get("X-Highlight-Boxes");
@@ -47,6 +47,9 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
           question: question?.question || "",
           scope: question?.scope || "all",
           document_id: question?.documentId || question?.document_id || "",
+          conversation_id: question?.conversationId || question?.conversation_id || "",
+          conversation_title: question?.conversationTitle || question?.conversation_title || "",
+          user_id: question?.userId || question?.user_id || "",
         };
 
   const controller = new AbortController();
@@ -129,7 +132,7 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
   return fullText;
 }
 
-export async function getPolicySources(question) {
+export async function getPolicySources(question, token) {
   const payload =
     typeof question === "string"
       ? { question }
@@ -139,7 +142,9 @@ export async function getPolicySources(question) {
           document_id: question?.documentId || question?.document_id || "",
         };
 
-  const response = await API.post("/sources", payload);
+  const response = await API.post("/sources", payload, {
+    headers: getAuthHeaders(token),
+  });
   return {
     sources: response.data?.sources || [],
     documentName: response.data?.document_name || "",
@@ -185,9 +190,32 @@ export async function uploadPolicyFileWithProgress(file, onProgress) {
   return response.data;
 }
 
-export async function getChatHistory() {
-  const response = await API.get("/chat-history");
+export async function getChatHistory(token) {
+  const response = await API.get("/chat-history", {
+    headers: getAuthHeaders(token),
+  });
   return response.data?.history || [];
+}
+
+export async function renameChatConversation(conversationId, title, token) {
+  const response = await API.post("/chat-history/rename", {
+    conversation_id: conversationId,
+    title,
+  }, {
+    headers: getAuthHeaders(token),
+  });
+
+  return response.data;
+}
+
+export async function deleteChatConversation(conversationId, token) {
+  const response = await API.post("/chat-history/delete", {
+    conversation_id: conversationId,
+  }, {
+    headers: getAuthHeaders(token),
+  });
+
+  return response.data;
 }
 
 export async function summarizeDocument(file) {

@@ -1,4 +1,4 @@
-import API from "./api";
+import API, { getAuthHeaders } from "./api";
 import { getPolicyErrorMessage } from "./policyService";
 
 function wait(ms) {
@@ -39,25 +39,86 @@ export function normalizeEmbeddingStatus(status) {
   return "processing";
 }
 
-export function createUploadRecord(file, response, mode = "employee") {
+export function normalizeDocumentMode(mode, fallbackRole = "employee") {
+  const normalizedMode = String(mode || "").toLowerCase().trim();
+
+  if (["temporary", "user_upload", "upload"].includes(normalizedMode)) {
+    return "temporary";
+  }
+
+  if (["permanent", "policy"].includes(normalizedMode)) {
+    return "permanent";
+  }
+
+  return fallbackRole === "admin" ? "permanent" : "temporary";
+}
+
+export function getDocumentModePresentation(mode, fallbackRole = "employee") {
+  const documentMode = normalizeDocumentMode(mode, fallbackRole);
+
+  if (documentMode === "temporary") {
+    return {
+      documentMode,
+      origin: "upload",
+      temporary: true,
+      scopeLabel: fallbackRole === "employee" ? "My uploaded document" : "Temporary document",
+    };
+  }
+
+  return {
+    documentMode,
+    origin: "policy",
+    temporary: false,
+    scopeLabel: "Company policy",
+  };
+}
+
+export function getDocumentModeLabel(document) {
+  return normalizeDocumentMode(
+    document?.documentMode || document?.document_type || (document?.temporary ? "temporary" : "permanent")
+  ) === "temporary"
+    ? "Temporary"
+    : "Permanent";
+}
+
+export function normalizeBackendDocumentId(value) {
+  const normalized = Number(value);
+
+  if (!Number.isFinite(normalized) || Number.isNaN(normalized)) {
+    return null;
+  }
+
+  return normalized;
+}
+
+export function createUploadRecord(file, response, mode = "employee", documentMode) {
   const now = new Date().toISOString();
   const displayName = response?.filename || file?.name || "document.pdf";
   const storedFileName = response?.stored_filename || displayName;
+  const backendDocumentId = normalizeBackendDocumentId(response?.document_id);
+  const presentation = getDocumentModePresentation(
+    response?.document_mode || response?.document_type || documentMode,
+    mode
+  );
 
   return {
-    id: `upload:${storedFileName.toLowerCase()}`,
-    documentId: response?.document_id || storedFileName,
+    id: backendDocumentId,
+    backendDocumentId,
+    documentId: backendDocumentId ? String(backendDocumentId) : "",
     name: displayName,
     storedFilename: storedFileName,
-    origin: mode === "admin" ? "policy" : "upload",
+    origin: presentation.origin,
     status: normalizeEmbeddingStatus(response?.embedding_status),
-    temporary: mode === "employee",
-    scopeLabel: mode === "employee" ? "My uploaded document" : "Company policy",
+    temporary: presentation.temporary,
+    documentMode: presentation.documentMode,
+    uiDocumentModeLocked: true,
+    scopeLabel: presentation.scopeLabel,
     addedAt: now,
     lastReferencedAt: now,
     chunkCount: response?.chunk_count || 0,
     sourceLink: response?.source_link || "",
     fileSize: response?.file_size || file?.size || 0,
+    isActionable: backendDocumentId !== null,
   };
 }
 
@@ -66,15 +127,20 @@ export function normalizeDocumentRecord(document) {
     return null;
   }
 
+  const presentation = getDocumentModePresentation(document.document_mode || document.document_type);
+  const backendDocumentId = normalizeBackendDocumentId(document.document_id);
+
   return {
-    id: `upload:${String(document.document_id || document.stored_filename || document.filename || "document").toLowerCase()}`,
-    documentId: document.document_id || "",
+    id: backendDocumentId,
+    backendDocumentId,
+    documentId: backendDocumentId ? String(backendDocumentId) : "",
     name: document.filename || document.stored_filename || "Document",
     storedFilename: document.stored_filename || document.filename || "",
-    origin: document.document_type === "policy" ? "policy" : "upload",
+    origin: presentation.origin,
     status: normalizeEmbeddingStatus(document.embedding_status),
-    temporary: document.document_type !== "policy",
-    scopeLabel: document.document_type === "policy" ? "Company policy" : "My uploaded document",
+    temporary: presentation.temporary,
+    documentMode: presentation.documentMode,
+    scopeLabel: presentation.scopeLabel,
     addedAt: document.upload_date || new Date().toISOString(),
     lastReferencedAt: document.upload_date || new Date().toISOString(),
     chunkCount: document.chunk_count || 0,
@@ -82,19 +148,67 @@ export function normalizeDocumentRecord(document) {
     fileSize: document.file_size || 0,
     vectorCollection: document.vector_collection || "",
     embeddingModel: document.embedding_model || "",
+    isActionable: backendDocumentId !== null,
   };
 }
 
-export async function getDocuments() {
-  const response = await API.get("/documents");
+export async function getDocuments(token) {
+  const response = await API.get("/documents", {
+    headers: getAuthHeaders(token),
+  });
   return (response.data?.documents || [])
     .map(normalizeDocumentRecord)
     .filter(Boolean);
 }
 
+export async function deleteDocumentRecord(documentId, token) {
+  const response = await API.post("/documents/delete", {
+    document_id: Number(documentId),
+  }, {
+    headers: getAuthHeaders(token),
+  });
+
+  return {
+    ...response.data,
+    document: normalizeDocumentRecord(response.data?.document),
+  };
+}
+
+export async function reindexDocumentRecord(documentId, token) {
+  const response = await API.post("/documents/reindex", {
+    document_id: Number(documentId),
+  }, {
+    headers: getAuthHeaders(token),
+  });
+
+  return {
+    ...response.data,
+    document: normalizeDocumentRecord(response.data?.document),
+  };
+}
+
+export async function updateDocumentRecordFile(documentId, file, token) {
+  const formData = new FormData();
+  formData.append("document_id", Number(documentId));
+  formData.append("file", file);
+
+  const response = await API.post("/documents/update", formData, {
+    headers: {
+      "Content-Type": "multipart/form-data",
+      ...getAuthHeaders(token),
+    },
+  });
+
+  return {
+    ...response.data,
+    document: normalizeDocumentRecord(response.data?.document),
+  };
+}
+
 export async function uploadDocumentWithProgress({
   file,
   mode = "employee",
+  documentMode,
   onProgress,
   onStageChange,
   retries = 1,
@@ -102,6 +216,7 @@ export async function uploadDocumentWithProgress({
 }) {
   const formData = new FormData();
   formData.append("file", file);
+  formData.append("document_mode", normalizeDocumentMode(documentMode, mode));
   let stageTimers = [];
 
   const setStage = (stage, progress) => {
@@ -161,7 +276,7 @@ export async function uploadDocumentWithProgress({
 
     return {
       response: response.data,
-      document: createUploadRecord(file, response.data, mode),
+      document: createUploadRecord(file, response.data, mode, documentMode),
     };
   } catch (error) {
     clearTimers();

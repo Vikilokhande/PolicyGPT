@@ -1,78 +1,171 @@
-import json
-import logging
-import os
 import re
-import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from functools import lru_cache
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
-from threading import RLock
-from typing import Optional
 
 from fastapi import HTTPException
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_community.vectorstores import Chroma
-from langchain_core.prompts import PromptTemplate
-from langchain_openai import ChatOpenAI
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
-
 from backend.db import SessionLocal
-from backend.models import ChatHistory, Document
-from backend.pdf_utils import (
-    create_highlighted_pdf,
-    finalize_embedding_metadata,
-    load_documents_from_storage,
+from backend.models import Document as PolicyDocument
+from langchain_core.documents import Document as LangChainDocument
+from backend.rag.config import (
+    MIN_CANDIDATE_SIMILARITY,
+    RETRIEVAL_EMPTY_MESSAGE,
+    TOP_K_RESULTS,
+    USER_TIER_SIMILARITY_THRESHOLD,
+    VECTOR_COLLECTION_NAME,
 )
-from backend.services.document_service import (
-    get_document_by_filename,
-    get_document_by_id,
-    get_documents_by_ids,
-    get_document_by_original_filename,
+from backend.rag.logging_utils import configure_rag_logging, log_event, logger
+from backend.rag.chunking import get_policy_chunks, split_policy_documents
+from backend.rag.normalization import (
+    normalize_access,
+    normalize_conversation_id,
+    normalize_document_id,
+    normalize_document_type,
+    normalize_optional_int,
+    normalize_role,
+    normalize_scope,
+    normalize_storage_backend,
+)
+from backend.rag.metadata import (
+    add_access_metadata,
+    annotate_documents,
+    chunk_owner_id,
+    combine_filters,
+    company_visibility_reason,
+    is_company_visible_chunk,
+    user_metadata_matches,
+)
+from backend.rag.query_processing import (
+    build_query_profile,
+    expand_query_terms,
+    phrase_match_size,
+    significant_terms,
+)
+from backend.rag.scoring import (
+    detailed_keyword_score,
+    document_group_key,
+    document_priority_boost,
+    keyword_overlap_matches,
+    keyword_overlap_score,
+    keyword_score,
+    numeric_focus_proximity_score,
+    quick_keyword_score,
+    raw_score_relevance,
+    section_relevance_score,
+    title_keyword_boost,
+)
+from backend.rag.ranking import (
+    best_entry_similarity,
+    build_candidate_entry,
+    candidate_debug_payload,
+    candidate_similarity_payload,
+    dedupe_vector_candidates,
+    ensure_required_policy_context,
+    has_anchor_relevance_evidence,
+    has_direct_relevance_evidence,
+    has_sufficient_topic_match,
+    matches_required_policy_context,
+    merge_retrieved_documents,
+    merge_snapshot_documents,
+    rank_candidate_matches,
+    scored_candidate_entries,
+    scored_snapshot_candidates,
+    select_ranked_candidates,
+)
+from backend.rag.filters import (
+    all_documents_filter,
+    company_documents_filter,
+    document_filter,
+    get_access_filter,
+    matches_chunk_scope,
+    matches_collection_tier,
+    matches_company_tier,
+    matches_user_tier,
+    policy_filter,
+    tier_filter_payload,
+    tier_matches_chunk,
+    user_documents_filter,
+)
+from backend.rag.vector_store import (
+    embedding_model_name,
+    extract_filter_keys,
+    extract_filter_types,
+    filter_vector_results,
+    get_embeddings,
+    get_retrieval_vector_db,
+    get_vector_db,
+    get_vector_documents_snapshot,
+    get_vector_metadata_keys_snapshot,
+    get_vector_metadata_types_snapshot,
+    is_vector_id_lookup_error,
+    load_vector_db,
+    persist_vector_db,
+    rebuild_vector_db,
+    reset_vector_store,
+    safe_default_documents,
+    vector_collection_count,
+    vector_store_missing_document_ids,
+    vector_store_needs_rebuild,
+)
+from backend.rag.retrieval import (
+    lexical_candidates,
+    log_tier_vector_count,
+    merge_tier_matches,
+    query_vector_store,
+    raw_vector_candidates,
+    snapshot_tier_candidates,
+    tier_vector_event_name,
+    unfiltered_vector_candidates,
+    vector_candidates,
+    vector_tier_candidates,
+)
+from backend.rag.rag_service import (
+    Query,
+    bump_vector_cache_version,
+    default_conversation_title,
+    document_details,
+    document_details_with_options,
+    document_record_for_result,
+    document_record_map,
+    format_answer_prompt as _service_format_answer_prompt,
+    get_llm as _service_get_llm,
+    page_number,
+    prompt,
+    query_scope,
+    resolve_conversation_title,
+    resolved_document_name,
+    resolved_source_link,
+    response_headers,
+    retrieve_documents as _service_retrieve_documents,
+    save_chat_history,
+    sources_payload,
+    template,
+    verify_document_embeddings,
 )
 
-logger = logging.getLogger(__name__)
-RAG_LOG_PATH = Path("rag.log")
-VECTOR_DB_DIR = "vector_db"
-VECTOR_COLLECTION_NAME = "docktalk_assistant"
-TOP_K_CANDIDATES = 18
-TOP_K_RESULTS = 10
-RAW_VECTOR_LOG_LIMIT = 10
-VECTOR_DB_LOCK = RLock()
-VECTOR_CACHE_VERSION = 0
-VECTOR_SYNC_VALIDATED = False
-VECTOR_FILTERS_BROKEN = False
-MANAGEMENT_ROLE_ALIASES = {"management", "admin", "hr"}
-QUERY_STOPWORDS = {
-    "about",
-    "does",
-    "from",
-    "have",
-    "into",
-    "only",
-    "policy",
-    "section",
-    "tell",
-    "that",
-    "their",
-    "there",
-    "these",
-    "this",
-    "what",
-    "when",
-    "where",
-    "which",
-    "with",
-    "your",
-}
-
+_VECTOR_INTEGRITY_VALIDATED = False
+FAST_TOP_K_RESULTS = 4
+FAST_MAX_CONTEXT_CHUNKS = 4
+FAST_CONTEXT_CHAR_LIMIT = 2000
+FAST_VECTOR_TIMEOUT_SECONDS = 1.5
+FAST_VECTOR_CANDIDATE_LIMIT = 5
+FAST_LEXICAL_DIVISOR = 200.0
+FAST_VECTOR_WEIGHT = 0.7
+FAST_LEXICAL_WEIGHT = 0.3
+FAST_MIN_SIMILARITY = 0.45
+FAST_MIN_TEXT_CHARS = 80
+FAST_LEXICAL_ONLY_RAW_SCORE = 1_000_000.0
+FAST_RETRIEVAL_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 template = """
-You are a company document assistant.
-Answer only using the retrieved context.
-Prefer context from the most relevant source filename/topic for the question.
-If the answer is not clearly present in the context, say exactly: Not found in indexed documents.
+You are a professional company policy assistant.
+Answer ONLY from the provided context.
+If context is available, answer using the best supported information from it.
+Only reply exactly with "Answer not found in available documents." when no retrieved context is available.
+For multiple questions, answer in a numbered list.
+Make each item start with the bold question, followed by a short answer.
+Keep the answer concise, natural, and deterministic.
+Use short bullet points only for procedures or multi-step instructions.
+Do not include source snippets or a Sources section in the answer body.
 
 Context:
 {context}
@@ -83,792 +176,565 @@ Question:
 Answer:
 """
 
-prompt = PromptTemplate(template=template, input_variables=["context", "question"])
 
+def _normalized_query_scope(scope: str) -> str:
+    normalized_scope = str(scope or "all").strip().lower()
+    return normalized_scope if normalized_scope in {"all", "company", "my-document"} else "all"
 
-def format_answer_prompt(context: str, question: str) -> str:
-    return prompt.format(context=context, question=question)
 
+def _strip_user_filters(filter_payload):
+    if isinstance(filter_payload, dict):
+        cleaned_payload = {}
+        for key, value in filter_payload.items():
+            if key in {"uploaded_by", "user_id"}:
+                continue
 
-def configure_rag_logging():
-    root_logger = logging.getLogger()
+            cleaned_value = _strip_user_filters(value)
+            if isinstance(cleaned_value, dict) and not cleaned_value:
+                continue
+            if isinstance(cleaned_value, list):
+                cleaned_value = [item for item in cleaned_value if item]
+                if not cleaned_value:
+                    continue
 
-    if not root_logger.handlers:
-        logging.basicConfig(level=logging.INFO)
+            cleaned_payload[key] = cleaned_value
 
-    if any(
-        isinstance(handler, RotatingFileHandler)
-        and Path(getattr(handler, "baseFilename", "")).name == RAG_LOG_PATH.name
-        for handler in root_logger.handlers
-    ):
-        return
+        if "$or" in cleaned_payload and not cleaned_payload["$or"]:
+            cleaned_payload.pop("$or", None)
+        if "$and" in cleaned_payload and not cleaned_payload["$and"]:
+            cleaned_payload.pop("$and", None)
 
-    file_handler = RotatingFileHandler(
-        RAG_LOG_PATH,
-        maxBytes=2 * 1024 * 1024,
-        backupCount=3,
-        encoding="utf-8",
-    )
-    file_handler.setLevel(logging.INFO)
-    file_handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-    )
-    root_logger.addHandler(file_handler)
+        return cleaned_payload
 
+    if isinstance(filter_payload, list):
+        return [item for item in (_strip_user_filters(value) for value in filter_payload) if item]
 
-def log_event(event: str, **payload):
-    logger.info("%s | %s", event, json.dumps(payload, default=str))
+    return filter_payload
 
 
-def bump_vector_cache_version():
-    global VECTOR_CACHE_VERSION, VECTOR_SYNC_VALIDATED, VECTOR_FILTERS_BROKEN
-    VECTOR_CACHE_VERSION += 1
-    VECTOR_SYNC_VALIDATED = False
-    VECTOR_FILTERS_BROKEN = False
-    _retrieve_documents_cached.cache_clear()
+def invalidate_vector_integrity_cache():
+    global _VECTOR_INTEGRITY_VALIDATED
+    _VECTOR_INTEGRITY_VALIDATED = False
 
 
-def normalize_document_id(value) -> str:
-    if value is None:
-        return ""
-
-    return str(value).strip()
-
-
-def normalize_role(role) -> str:
-    value = getattr(role, "value", role)
-
-    if value is None:
-        return "employee"
-
-    normalized = str(value).strip().lower()
-    return "management" if normalized in MANAGEMENT_ROLE_ALIASES else "employee"
-
-
-def combine_filters(*filters):
-    clauses = [item for item in filters if item]
-
-    if not clauses:
-        return None
-
-    if len(clauses) == 1:
-        return clauses[0]
-
-    return {"$and": clauses}
-
-
-def source_name(source: str) -> str:
-    if not source:
-        return ""
-
-    file_name = Path(source).name
-    return re.sub(r"^\d{10,}_", "", file_name)
-
-
-def normalize_text(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
-
-
-def extract_terms(value: str):
-    return [term for term in normalize_text(value).split() if len(term) > 2]
-
-
-def significant_terms(value: str):
-    return [term for term in extract_terms(value) if term not in QUERY_STOPWORDS]
-
-
-def _flexible_phrase_match(terms, normalized_text: str, *, gap_limit: int = 2) -> bool:
-    if len(terms) < 2 or not normalized_text:
-        return False
-
-    pattern = rf"\b{re.escape(terms[0])}\b"
-
-    for term in terms[1:]:
-        pattern += rf"(?:\s+\w+){{0,{gap_limit}}}\s+\b{re.escape(term)}\b"
-
-    return re.search(pattern, normalized_text) is not None
-
-
-def phrase_match_size(query_terms, normalized_text: str, *, gap_limit: int = 2) -> int:
-    if len(query_terms) < 2 or not normalized_text:
-        return 0
-
-    max_size = min(4, len(query_terms))
-
-    for size in range(max_size, 1, -1):
-        for start in range(0, len(query_terms) - size + 1):
-            if _flexible_phrase_match(query_terms[start:start + size], normalized_text, gap_limit=gap_limit):
-                return size
-
-    return 0
-
-
-def infer_access_from_source(source: str) -> str:
-    normalized_source = normalize_text(source_name(source))
-    management_keywords = ["security", "confidential", "admin", "management"]
-
-    if any(keyword in normalized_source for keyword in management_keywords):
-        return "management"
-
-    return "employee"
-
-
-def annotate_documents(documents):
-    for document in documents:
-        source = document.metadata.get("source", "")
-        document.metadata["source_name"] = document.metadata.get("source_name") or source_name(source)
-        document.metadata["access"] = infer_access_from_source(source)
-        document.metadata["filename"] = (
-            document.metadata.get("filename")
-            or document.metadata.get("document_filename")
-            or source
-        )
-        document.metadata["document_id"] = normalize_document_id(document.metadata.get("document_id"))
-        document.metadata["document_filename"] = document.metadata.get("document_filename") or source
-        document.metadata["user_id"] = normalize_document_id(document.metadata.get("user_id"))
-        document.metadata["uploaded_by"] = normalize_document_id(
-            document.metadata.get("uploaded_by") or document.metadata.get("user_id")
-        )
-        document.metadata["document_scope"] = document.metadata.get("document_scope") or "policy"
-        document.metadata["document_type"] = (
-            document.metadata.get("document_type") or document.metadata["document_scope"]
-        )
-    return documents
-
-
-def add_access_metadata(chunks):
-    for chunk in chunks:
-        source = chunk.metadata.get("source", "")
-        chunk.metadata["source_name"] = chunk.metadata.get("source_name") or source_name(source)
-        chunk.metadata["access"] = chunk.metadata.get("access", infer_access_from_source(source))
-        chunk.metadata["filename"] = (
-            chunk.metadata.get("filename")
-            or chunk.metadata.get("document_filename")
-            or source
-        )
-        chunk.metadata["document_id"] = normalize_document_id(chunk.metadata.get("document_id"))
-        chunk.metadata["document_filename"] = chunk.metadata.get("document_filename") or source
-        chunk.metadata["user_id"] = normalize_document_id(chunk.metadata.get("user_id"))
-        chunk.metadata["uploaded_by"] = normalize_document_id(
-            chunk.metadata.get("uploaded_by") or chunk.metadata.get("user_id")
-        )
-        chunk.metadata["document_scope"] = chunk.metadata.get("document_scope") or "policy"
-        chunk.metadata["document_type"] = (
-            chunk.metadata.get("document_type") or chunk.metadata["document_scope"]
-        )
-    return chunks
-
-
-def split_policy_documents(documents):
-    documents = annotate_documents(documents)
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=120)
-    chunks = splitter.split_documents(documents)
-    return add_access_metadata(chunks)
-
-
-def load_policy_documents():
-    return load_documents_from_storage()
-
-
-def load_policy_chunks():
-    documents, loaded_filenames, failed_filenames = load_policy_documents()
-    chunks = split_policy_documents(documents)
-    return finalize_embedding_metadata(chunks, loaded_filenames, failed_filenames)
-
-
-@lru_cache(maxsize=1)
-def get_policy_chunks():
-    return tuple(load_policy_chunks())
-
-
-def get_access_filter(role: str):
-    if normalize_role(role) == "management":
-        return {"$or": [{"access": "employee"}, {"access": "management"}]}
-
-    return {"access": "employee"}
-
-
-def policy_filter():
-    return {"document_scope": "policy"}
-
-
-def document_filter(document_id: str, user_id: str = ""):
-    filters = [{"document_id": normalize_document_id(document_id)}]
-
-    if user_id:
-        filters.append({"user_id": normalize_document_id(user_id)})
-
-    return combine_filters(*filters)
-
-
-def all_documents_filter(user_role: str, user_id: str = ""):
-    if normalize_role(user_role) == "management":
-        return get_access_filter(user_role)
-
-    visibility_filter = {"$or": [{"document_scope": "policy"}]}
-
-    normalized_user_id = normalize_document_id(user_id)
-    if normalized_user_id:
-        visibility_filter["$or"].append({"uploaded_by": normalized_user_id})
-        visibility_filter["$or"].append({"user_id": normalized_user_id})
-
-    return combine_filters(get_access_filter(user_role), visibility_filter)
-
-
-def matches_chunk_scope(
-    chunk,
-    user_role: str,
-    scope: str,
-    document_id: str = "",
-    user_id: str = "",
-):
-    access = chunk.metadata.get("access")
-    accessible_access = {"employee"} if normalize_role(user_role) == "employee" else {"employee", "management"}
-
-    if access not in accessible_access:
-        return False
-
-    chunk_document_id = normalize_document_id(chunk.metadata.get("document_id"))
-    chunk_user_id = normalize_document_id(chunk.metadata.get("user_id"))
-    chunk_scope = chunk.metadata.get("document_scope") or "policy"
-
-    if scope == "my-document":
-        if not document_id:
-            return False
-        if chunk_document_id != normalize_document_id(document_id):
-            return False
-        if user_id and chunk_user_id and chunk_user_id != normalize_document_id(user_id):
-            return False
-        return True
-
-    if scope == "company":
-        return chunk_scope == "policy"
-
-    if document_id:
-        if chunk_document_id == normalize_document_id(document_id):
-            if user_id and chunk_user_id and chunk_user_id != normalize_document_id(user_id):
-                return False
-            return True
-        return chunk_scope == "policy"
-
-    return chunk_scope == "policy"
-
-
-def keyword_score(question: str, document) -> int:
-    query_terms = set(extract_terms(question))
-    ranked_terms = significant_terms(question)
-
-    if not query_terms:
-        return 0
-
-    normalized_source_name = normalize_text(document.metadata.get("source_name", ""))
-    source_terms = set(normalized_source_name.split())
-    page_text = normalize_text(document.page_content)
-    page_terms = set(page_text.split())
-
-    exact_source_matches = len(query_terms & source_terms)
-    source_matches = sum(1 for term in query_terms if term in normalized_source_name)
-    content_matches = sum(1 for term in query_terms if term in page_text)
-    exact_content_matches = len(set(ranked_terms) & page_terms)
-    phrase_hits = phrase_match_size(ranked_terms, page_text, gap_limit=2)
-    source_phrase_hits = phrase_match_size(ranked_terms, normalized_source_name, gap_limit=1)
-
-    score = exact_source_matches * 50 + source_matches * 20 + content_matches
-    score += exact_content_matches * 12
-    score += phrase_hits * 90
-    score += source_phrase_hits * 45
-
-    if ranked_terms and exact_content_matches == len(set(ranked_terms)):
-        score += 120
-
-    return score
-
-
-def lexical_candidates(
-    question: str,
-    user_role: str,
-    scope: str = "company",
-    document_id: str = "",
-    user_id: str = "",
-):
-    chunks = [
-        chunk
-        for chunk in get_policy_chunks()
-        if matches_chunk_scope(chunk, user_role, scope, document_id, user_id)
-    ]
-    lexical_limit = max(TOP_K_CANDIDATES * 2, 24)
-
-    ranked = sorted(
-        ((chunk, keyword_score(question, chunk)) for chunk in chunks),
-        key=lambda item: item[1],
-        reverse=True,
-    )
-
-    return [chunk for chunk, score in ranked[:lexical_limit] if score > 0]
-
-
-@lru_cache(maxsize=1)
-def get_embeddings():
-    model_name = os.getenv(
-        "EMBEDDING_MODEL_NAME",
-        "sentence-transformers/all-MiniLM-L6-v2",
-    )
-
-    try:
-        return HuggingFaceEmbeddings(
-            model_name=model_name,
-            model_kwargs={"local_files_only": True},
-        )
-    except Exception:
-        try:
-            return HuggingFaceEmbeddings(model_name=model_name)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Embedding model could not be loaded. "
-                    "Check internet access or pre-download "
-                    f"{model_name} before using policy search."
-                ),
-            ) from exc
-
-
-def reset_vector_store(reason: str):
-    if os.path.exists(VECTOR_DB_DIR):
-        shutil.rmtree(VECTOR_DB_DIR, ignore_errors=True)
-    log_event("vector_store_reset", reason=reason)
-
-
-def persist_vector_db(vector_db):
-    persist = getattr(vector_db, "persist", None)
-
-    if callable(persist):
-        persist()
-
-
-def vector_store_needs_rebuild():
-    vector_dir = Path(VECTOR_DB_DIR)
-
-    if not vector_dir.exists():
-        return True
-
-    if not any(vector_dir.iterdir()):
-        return True
-
-    return False
-
-
-def vector_store_missing_document_ids(vector_db=None):
+def _active_document_ids():
     session = SessionLocal()
 
     try:
-        completed_document_ids = {
-            str(document_id)
-            for (document_id,) in session.query(Document.id)
-            .filter(Document.embedding_status == "completed", Document.chunk_count > 0)
+        return {
+            normalize_document_id(document_id)
+            for (document_id,) in session.query(PolicyDocument.id)
+            .filter(
+                PolicyDocument.embedding_status == "completed",
+                PolicyDocument.chunk_count > 0,
+            )
             .all()
         }
     finally:
         session.close()
 
-    if not completed_document_ids:
-        return set()
+
+def _filter_active_candidates(candidates, active_document_ids):
+    filtered_candidates = []
+    removed_document_ids = set()
+
+    for document, raw_score in candidates or []:
+        document_id = normalize_document_id(document.metadata.get("document_id"))
+
+        if document_id and document_id in active_document_ids:
+            filtered_candidates.append((document, raw_score))
+        elif document_id:
+            removed_document_ids.add(document_id)
+
+    if removed_document_ids:
+        log_event(
+            "INACTIVE_DOCUMENT_FILTERED",
+            document_ids=sorted(removed_document_ids),
+            count=len(removed_document_ids),
+        )
+
+    return filtered_candidates
+
+
+def _filter_active_documents(documents, active_document_ids):
+    filtered_documents = []
+    removed_document_ids = set()
+
+    for document in documents or []:
+        document_id = normalize_document_id(document.metadata.get("document_id"))
+
+        if document_id and document_id in active_document_ids:
+            filtered_documents.append(document)
+        elif document_id:
+            removed_document_ids.add(document_id)
+
+    if removed_document_ids:
+        log_event(
+            "INACTIVE_DOCUMENT_FILTERED",
+            document_ids=sorted(removed_document_ids),
+            count=len(removed_document_ids),
+        )
+
+    return filtered_documents
+
+
+def _chunk_marked_deleted(document) -> bool:
+    metadata = getattr(document, "metadata", {}) or {}
+    value = metadata.get("is_deleted")
+
+    if isinstance(value, bool):
+        return value
+
+    return str(value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _matches_retrieval_scope(document, scope: str, document_id: str, active_document_ids) -> bool:
+    normalized_document_id = normalize_document_id((document.metadata or {}).get("document_id"))
+
+    if not normalized_document_id:
+        return False
+
+    if normalized_document_id not in active_document_ids:
+        return False
+
+    if _chunk_marked_deleted(document):
+        return False
+
+    return True
+
+
+def _delete_vector_entries_for_document(vector_db, document_id: str):
+    normalized_document_id = normalize_document_id(document_id)
+    if not normalized_document_id:
+        return
 
     try:
-        active_vector_db = vector_db or Chroma(
-            persist_directory=VECTOR_DB_DIR,
-            embedding_function=get_embeddings(),
-            collection_name=VECTOR_COLLECTION_NAME,
+        vector_db._collection.delete(where={"document_id": normalized_document_id})
+        return
+    except Exception:
+        logger.warning(
+            "Filtered orphan vector cleanup failed for document %s; retrying by explicit ids.",
+            normalized_document_id,
+            exc_info=True,
         )
-        records = active_vector_db._collection.get(include=["metadatas"])
-        indexed_document_ids = {
+
+    try:
+        records = vector_db._collection.get(include=["metadatas"])
+        ids_to_delete = [
+            record_id
+            for record_id, metadata in zip(records.get("ids", []) or [], records.get("metadatas", []) or [])
+            if metadata and normalize_document_id(metadata.get("document_id")) == normalized_document_id
+        ]
+        if ids_to_delete:
+            vector_db._collection.delete(ids=ids_to_delete)
+    except Exception:
+        logger.warning(
+            "Explicit orphan vector cleanup failed for document %s",
+            normalized_document_id,
+            exc_info=True,
+        )
+
+
+def _validate_vector_integrity():
+    global _VECTOR_INTEGRITY_VALIDATED
+
+    active_document_ids = _active_document_ids()
+
+    if _VECTOR_INTEGRITY_VALIDATED:
+        return active_document_ids
+
+    orphan_document_ids = set()
+
+    try:
+        vector_db = get_vector_db()
+        records = vector_db._collection.get(include=["metadatas"])
+        orphan_document_ids = {
             normalize_document_id(metadata.get("document_id"))
-            for metadata in records.get("metadatas", [])
+            for metadata in records.get("metadatas", []) or []
             if metadata
+            and normalize_document_id(metadata.get("document_id"))
+            and normalize_document_id(metadata.get("document_id")) not in active_document_ids
         }
-        indexed_document_ids.discard("")
-        return completed_document_ids - indexed_document_ids
+
+        if orphan_document_ids:
+            for orphan_document_id in sorted(orphan_document_ids):
+                log_event(
+                    "METADATA_DELETED",
+                    document_id=orphan_document_id,
+                    reason="document_missing_from_mysql",
+                )
+                _delete_vector_entries_for_document(vector_db, orphan_document_id)
+                log_event(
+                    "VECTOR_DELETED",
+                    document_id=orphan_document_id,
+                    reason="orphan_vector_cleanup",
+                )
+
+            persist_vector_db(vector_db)
+            bump_vector_cache_version()
     except Exception:
-        logger.exception("Could not validate vector store sync against document metadata.")
-        return set()
+        logger.exception("Could not validate vector integrity against active documents.")
+    finally:
+        _VECTOR_INTEGRITY_VALIDATED = True
+
+    return active_document_ids
 
 
-def rebuild_vector_db():
-    reset_vector_store("rebuild_requested")
-
-    chunks = list(get_policy_chunks())
-
-    if not chunks:
-        raise HTTPException(status_code=404, detail="No PDF documents found to index.")
-
-    vector_db = Chroma.from_documents(
-        chunks,
-        get_embeddings(),
-        persist_directory=VECTOR_DB_DIR,
-        collection_name=VECTOR_COLLECTION_NAME,
+def _page_candidate_key(document):
+    page = document.metadata.get("page")
+    source_identity = (
+        str(
+            document.metadata.get("source_name")
+            or document.metadata.get("source")
+            or normalize_document_id(document.metadata.get("document_id"))
+            or ""
+        ).strip().lower()
     )
-    persist_vector_db(vector_db)
-    get_vector_db.cache_clear()
-    bump_vector_cache_version()
-    log_event("vector_store_rebuilt", chunk_count=len(chunks))
-    return vector_db
-
-
-def load_vector_db():
-    global VECTOR_SYNC_VALIDATED
-
-    if vector_store_needs_rebuild():
-        return rebuild_vector_db()
-
-    try:
-        vector_db = Chroma(
-            persist_directory=VECTOR_DB_DIR,
-            embedding_function=get_embeddings(),
-            collection_name=VECTOR_COLLECTION_NAME,
-        )
-        vector_db._collection.count()
-        if not VECTOR_SYNC_VALIDATED:
-            missing_document_ids = vector_store_missing_document_ids(vector_db)
-            VECTOR_SYNC_VALIDATED = True
-            if missing_document_ids:
-                log_event("vector_store_out_of_sync", missing_document_ids=sorted(missing_document_ids))
-                return rebuild_vector_db()
-        return vector_db
-    except Exception as exc:
-        message = str(exc).lower()
-        if "no such table" in message or "sqlite" in message:
-            log_event("vector_store_corrupt", detail=str(exc))
-            return rebuild_vector_db()
-        raise
-
-
-@lru_cache(maxsize=1)
-def get_vector_db():
-    with VECTOR_DB_LOCK:
-        try:
-            return load_vector_db()
-        except Exception as exc:
-            if isinstance(exc, HTTPException):
-                raise
-            raise HTTPException(
-                status_code=503,
-                detail=f"Policy search is unavailable: {exc}",
-            ) from exc
-
-
-def vector_collection_count(vector_db=None) -> int:
-    try:
-        active_vector_db = vector_db or get_vector_db()
-        return int(active_vector_db._collection.count())
-    except Exception:
-        return 0
-
-
-def is_vector_id_lookup_error(exc: Exception) -> bool:
-    return "error finding id" in str(exc).lower()
-
-
-def filter_vector_results(candidates, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
-    return [
-        (document, score)
-        for document, score in candidates
-        if matches_chunk_scope(document, user_role, scope, document_id, user_id)
-    ]
-
-
-def candidate_key(document):
     return (
-        normalize_document_id(document.metadata.get("document_id")),
-        document.metadata.get("page"),
-        document.metadata.get("source"),
-        normalize_text((document.page_content or "")[:160]),
+        source_identity,
+        page if isinstance(page, int) else -1,
     )
 
 
-def candidate_debug_payload(candidates, *, include_scores: bool = True, limit: int = RAW_VECTOR_LOG_LIMIT):
-    payload = []
-
-    for item in list(candidates)[:limit]:
-        if include_scores:
-            document, score = item
-        else:
-            document, score = item, None
-
-        payload.append(
-            {
-                "score": round(float(score), 6) if score is not None else None,
-                "document_id": normalize_document_id(document.metadata.get("document_id")),
-                "document_name": document.metadata.get("source_name") or source_name(document.metadata.get("source")),
-                "source": document.metadata.get("source"),
-                "scope": document.metadata.get("document_scope"),
-                "access": document.metadata.get("access"),
-                "page": document.metadata.get("page"),
-                "user_id": normalize_document_id(document.metadata.get("user_id")),
-                "text_preview": _normalize_preview(document.page_content),
-            }
-        )
-
-    return payload
+def _safe_vector_similarity(raw_score) -> float:
+    try:
+        return max(0.0, min(1.0, float(raw_score_relevance(raw_score))))
+    except (TypeError, ValueError):
+        return 0.0
 
 
-def _normalize_preview(text: str, limit: int = 180) -> str:
-    normalized = re.sub(r"\s+", " ", text or "").strip()
-    if len(normalized) <= limit:
-        return normalized
-    return f"{normalized[:limit].rstrip()}..."
+def _normalized_candidate_text(document) -> str:
+    return " ".join((document.page_content or "").split()).strip()
 
 
-def merge_retrieved_documents(question: str, vector_matches, lexical_matches):
+def _raw_lexical_score(question: str, document) -> int:
+    return max(
+        keyword_score(question, document),
+        detailed_keyword_score(build_query_profile(question), document),
+    )
+
+
+def _keyword_overlap_count(question: str, document) -> int:
+    return keyword_overlap_matches(build_query_profile(question), document)
+
+
+def _passes_fast_relevance_checks(question: str, document, raw_score, *, require_vector: bool = False) -> bool:
+    candidate_text = _normalized_candidate_text(document)
+    if len(candidate_text) < FAST_MIN_TEXT_CHARS:
+        return False
+
+    lexical_similarity = _normalized_lexical_score(question, document)
+    vector_similarity = _safe_vector_similarity(raw_score)
+
+    if require_vector:
+        return vector_similarity >= FAST_MIN_SIMILARITY
+
+    if raw_score is not None and raw_score != FAST_LEXICAL_ONLY_RAW_SCORE:
+        return vector_similarity >= FAST_MIN_SIMILARITY
+
+    return lexical_similarity > 0.0
+
+
+def _normalized_lexical_score(question: str, document) -> float:
+    return keyword_overlap_score(build_query_profile(question), document)
+
+
+def _combined_candidate_score(question: str, document, raw_score) -> float:
+    vector_similarity = _safe_vector_similarity(raw_score)
+    lexical_similarity = _normalized_lexical_score(question, document)
+    title_boost = title_keyword_boost(build_query_profile(question), document)
+    return min(1.0, (FAST_VECTOR_WEIGHT * vector_similarity) + (FAST_LEXICAL_WEIGHT * lexical_similarity) + title_boost)
+
+
+def _with_fast_timeout(operation: str, callback, *args, **kwargs):
+    future = FAST_RETRIEVAL_EXECUTOR.submit(callback, *args, **kwargs)
+
+    try:
+        return future.result(timeout=FAST_VECTOR_TIMEOUT_SECONDS)
+    except FuturesTimeoutError as exc:
+        future.cancel()
+        raise TimeoutError(f"{operation} timed out after {FAST_VECTOR_TIMEOUT_SECONDS} seconds.") from exc
+
+
+def _rank_fast_candidates(question: str, candidates):
     ranked_candidates = {}
 
-    for document, score in vector_matches:
-        key = candidate_key(document)
-        entry = ranked_candidates.setdefault(
-            key,
-            {
-                "document": document,
-                "vector_score": None,
-                "keyword_score": 0,
-            },
+    for document, raw_score in candidates or []:
+        candidate_key = _page_candidate_key(document)
+        candidate = (
+            document,
+            raw_score,
+            _combined_candidate_score(question, document, raw_score),
         )
-        entry["vector_score"] = float(score) if entry["vector_score"] is None else min(entry["vector_score"], float(score))
-        entry["keyword_score"] = max(entry["keyword_score"], keyword_score(question, document))
+        existing_candidate = ranked_candidates.get(candidate_key)
+        if existing_candidate is None:
+            ranked_candidates[candidate_key] = candidate
+            continue
 
-    for document in lexical_matches:
-        key = candidate_key(document)
-        entry = ranked_candidates.setdefault(
-            key,
-            {
-                "document": document,
-                "vector_score": None,
-                "keyword_score": 0,
-            },
+        candidate_rank = (
+            candidate[2],
+            _normalized_lexical_score(question, candidate[0]),
+            _keyword_overlap_count(question, candidate[0]),
+            _safe_vector_similarity(candidate[1]),
+            _raw_lexical_score(question, candidate[0]),
         )
-        entry["keyword_score"] = max(entry["keyword_score"], keyword_score(question, document))
+        existing_rank = (
+            existing_candidate[2],
+            _normalized_lexical_score(question, existing_candidate[0]),
+            _keyword_overlap_count(question, existing_candidate[0]),
+            _safe_vector_similarity(existing_candidate[1]),
+            _raw_lexical_score(question, existing_candidate[0]),
+        )
+        if candidate_rank > existing_rank:
+            ranked_candidates[candidate_key] = candidate
 
-    ranked = sorted(
-        ranked_candidates.values(),
+    ranked_values = list(ranked_candidates.values())
+    if any(_normalized_lexical_score(question, item[0]) > 0.0 for item in ranked_values):
+        ranked_values = [
+            item
+            for item in ranked_values
+            if _normalized_lexical_score(question, item[0]) > 0.0
+        ]
+
+    return sorted(
+        ranked_values,
         key=lambda item: (
-            -item["keyword_score"],
-            item["vector_score"] if item["vector_score"] is not None else float("inf"),
+            -item[2],
+            -_normalized_lexical_score(question, item[0]),
+            -_keyword_overlap_count(question, item[0]),
+            -_safe_vector_similarity(item[1]),
+            -_raw_lexical_score(question, item[0]),
+            _page_candidate_key(item[0]),
         ),
     )
 
-    return [item["document"] for item in ranked[:TOP_K_RESULTS]]
 
-
-def unfiltered_vector_candidates(vector_db, question: str, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
-    collection_count = vector_collection_count(vector_db)
-    candidate_limit = max(TOP_K_CANDIDATES * 4, TOP_K_RESULTS * 4)
-    upper_bound = collection_count or candidate_limit
-    seen = {}
-
-    while candidate_limit <= max(upper_bound, TOP_K_RESULTS):
-        raw_candidates = vector_db.similarity_search_with_score(
-            question,
-            k=max(candidate_limit, TOP_K_RESULTS),
-        )
-        filtered_candidates = filter_vector_results(
-            raw_candidates,
-            user_role,
-            scope,
-            document_id,
-            user_id,
-        )
-
-        for document, score in filtered_candidates:
-            candidate_key = (
-                normalize_document_id(document.metadata.get("document_id")),
-                document.metadata.get("page"),
-                document.metadata.get("source"),
-                document.page_content[:120],
-            )
-            existing = seen.get(candidate_key)
-            if existing is None or float(score) < float(existing[1]):
-                seen[candidate_key] = (document, score)
-
-        if len(seen) >= TOP_K_RESULTS or candidate_limit >= upper_bound:
-            break
-
-        candidate_limit = min(max(candidate_limit * 2, candidate_limit + TOP_K_RESULTS), upper_bound)
-
-    return sorted(seen.values(), key=lambda item: float(item[1]))
-
-
-def query_vector_store(vector_db, question: str, *, k: int, filter_payload=None):
-    if filter_payload:
-        return vector_db.similarity_search_with_score(question, k=k, filter=filter_payload)
-
-    return vector_db.similarity_search_with_score(question, k=k)
-
-
-def raw_vector_candidates(question: str):
-    vector_db = get_vector_db()
-    return query_vector_store(vector_db, question, k=TOP_K_CANDIDATES)
-
-
-def vector_candidates(question: str, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
-    global VECTOR_FILTERS_BROKEN
-    vector_db = get_vector_db()
-    active_filter = combine_filters(get_access_filter(user_role), document_filter(document_id, user_id))
-    company_filter = combine_filters(get_access_filter(user_role), policy_filter())
-    available_filter = all_documents_filter(user_role, user_id)
-    filter_payload = available_filter
-
-    if scope == "my-document":
-        filter_payload = active_filter
-    elif scope == "company":
-        filter_payload = company_filter
-    elif document_id:
-        filter_payload = active_filter
-
-    if filter_payload and not VECTOR_FILTERS_BROKEN:
-        try:
-            return query_vector_store(
-                vector_db,
-                question,
-                k=TOP_K_CANDIDATES,
-                filter_payload=filter_payload,
-            )
-        except Exception as exc:
-            if not is_vector_id_lookup_error(exc):
-                raise
-
-            VECTOR_FILTERS_BROKEN = True
-            log_event(
-                "vector_filter_lookup_error",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                collection_count=vector_collection_count(vector_db),
-                detail=str(exc),
-            )
-
-    try:
-        fallback_candidates = unfiltered_vector_candidates(
-            vector_db,
-            question,
-            user_role,
-            scope,
-            document_id,
-            user_id,
-        )
-        log_event(
-            "vector_filter_fallback_used",
-            question=question[:200],
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            candidate_count=len(fallback_candidates),
-            filters_broken=VECTOR_FILTERS_BROKEN,
-        )
-        return fallback_candidates[:TOP_K_RESULTS]
-    except Exception as fallback_exc:
-        log_event(
-            "vector_filter_fallback_failed",
-            question=question[:200],
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            detail=str(fallback_exc),
-        )
-
-        try:
-            repaired_vector_db = rebuild_vector_db()
-            repaired_candidates = unfiltered_vector_candidates(
-                repaired_vector_db,
-                question,
-                user_role,
-                scope,
-                document_id,
-                user_id,
-            )
-            log_event(
-                "vector_filter_rebuild_fallback_used",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                candidate_count=len(repaired_candidates),
-            )
-            return repaired_candidates[:TOP_K_RESULTS]
-        except Exception as retry_exc:
-            log_event(
-                "vector_filter_retry_failed",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                collection_count=vector_collection_count(),
-                detail=str(retry_exc),
-            )
-            return []
-
-
-@lru_cache(maxsize=128)
-def _retrieve_documents_cached(
+def _lexical_tier_candidates(
     question: str,
+    tier: str,
     user_role: str,
     scope: str,
     document_id: str,
     user_id: str,
-    cache_version: int,
+    active_document_ids,
 ):
-    _ = cache_version
-    retrieval_started = time.perf_counter()
+    candidates = []
+
+    for document in get_vector_documents_snapshot():
+        if not _matches_retrieval_scope(document, scope, document_id, active_document_ids):
+            continue
+        if not _passes_fast_relevance_checks(question, document, FAST_LEXICAL_ONLY_RAW_SCORE):
+            continue
+
+        candidates.append((document, FAST_LEXICAL_ONLY_RAW_SCORE))
+
+    return _rank_fast_candidates(question, candidates)[:FAST_TOP_K_RESULTS]
+
+
+def _vector_tier_candidates_fast(
+    question: str,
+    tier: str,
+    user_role: str,
+    scope: str,
+    document_id: str,
+    user_id: str,
+    active_document_ids,
+):
+    vector_started = time.perf_counter()
+    filter_started = None
+    filter_payload = None
     raw_candidates = []
+    retrieval_mode = "vector-filtered" if filter_payload else "vector-unfiltered"
+    last_error = None
 
     try:
-        raw_candidates = raw_vector_candidates(question)
-        log_event(
-            "retrieval_raw_vector_results",
-            question=question,
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            raw_vector_count=len(raw_candidates),
-            top_matches=candidate_debug_payload(raw_candidates),
-        )
-    except Exception as exc:
-        log_event(
-            "retrieval_raw_vector_failure",
-            question=question,
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            detail=str(exc),
-        )
+        vector_db = get_retrieval_vector_db()
+    except HTTPException as exc:
+        retrieval_mode = "lexical-fallback"
+        last_error = str(exc.detail)
+        vector_db = None
 
-    candidates = vector_candidates(question, user_role, scope, document_id, user_id)
-    lexical = lexical_candidates(question, user_role, scope, document_id, user_id)
-    log_event(
-        "retrieval_filtered_results",
-        question=question,
-        scope=scope,
-        document_id=document_id,
-        user_id=user_id,
-        filtered_vector_count=len(candidates),
-        top_matches=candidate_debug_payload(candidates),
-    )
-    final_documents = merge_retrieved_documents(question, candidates, lexical)
+    if vector_db is not None:
+        for attempt in range(1, 3):
+            try:
+                raw_candidates = _with_fast_timeout(
+                    f"{tier}_vector_search",
+                    query_vector_store,
+                    vector_db,
+                    question,
+                    k=FAST_VECTOR_CANDIDATE_LIMIT,
+                    filter_payload=filter_payload,
+                )
+                break
+            except Exception as exc:
+                last_error = str(exc)
+                if attempt == 2:
+                    retrieval_mode = "lexical-fallback"
 
-    final_context_length = sum(len(document.page_content or "") for document in final_documents)
+    vector_elapsed_ms = round((time.perf_counter() - vector_started) * 1000, 2)
+
+    if retrieval_mode == "lexical-fallback":
+        ranked_fallback = _lexical_tier_candidates(
+            question,
+            tier,
+            user_role,
+            scope,
+            document_id,
+            user_id,
+            active_document_ids,
+        )
+        log_event(
+            "VECTOR_TIME",
+            tier=tier,
+            scope=scope,
+            elapsed_ms=vector_elapsed_ms,
+            retrieval_mode=retrieval_mode,
+            detail=last_error,
+        )
+        log_event(
+            "FILTER_TIME",
+            tier=tier,
+            scope=scope,
+            elapsed_ms=0.0,
+            count=len(ranked_fallback),
+            retrieval_mode=retrieval_mode,
+        )
+        return ranked_fallback
+
+    filter_started = time.perf_counter()
+    filtered_candidates = []
+
+    for document, raw_score in raw_candidates:
+        if not _matches_retrieval_scope(document, scope, document_id, active_document_ids):
+            continue
+        if not _passes_fast_relevance_checks(question, document, raw_score, require_vector=True):
+            continue
+
+        filtered_candidates.append((document, raw_score))
+
+    filter_elapsed_ms = round((time.perf_counter() - filter_started) * 1000, 2)
+    ranked_candidates = _rank_fast_candidates(question, filtered_candidates)[:FAST_TOP_K_RESULTS]
+
+    if not ranked_candidates:
+        ranked_fallback = _lexical_tier_candidates(
+            question,
+            tier,
+            user_role,
+            scope,
+            document_id,
+            user_id,
+            active_document_ids,
+        )
+        log_event(
+            "VECTOR_TIME",
+            tier=tier,
+            scope=scope,
+            elapsed_ms=vector_elapsed_ms,
+            retrieval_mode="vector-empty-lexical-fallback",
+            count=len(raw_candidates),
+            detail="no-ranked-candidates",
+        )
+        log_event(
+            "FILTER_TIME",
+            tier=tier,
+            scope=scope,
+            elapsed_ms=filter_elapsed_ms,
+            count=len(ranked_fallback),
+            retrieval_mode="vector-empty-lexical-fallback",
+        )
+        return ranked_fallback
+
     log_event(
-        "retrieval_complete",
-        question=question,
+        "VECTOR_TIME",
+        tier=tier,
         scope=scope,
-        document_id=document_id,
-        user_id=user_id,
-        raw_vector_count=len(raw_candidates),
-        vector_candidates=len(candidates),
-        lexical_candidates=len(lexical),
-        filtered_chunks_count=len(candidates),
-        final_chunks_count=len(final_documents),
-        final_context_length=final_context_length,
-        elapsed_ms=round((time.perf_counter() - retrieval_started) * 1000, 2),
+        elapsed_ms=vector_elapsed_ms,
+        retrieval_mode=retrieval_mode,
+        count=len(raw_candidates),
     )
-    return tuple(final_documents)
+    log_event(
+        "FILTER_TIME",
+        tier=tier,
+        scope=scope,
+        elapsed_ms=filter_elapsed_ms,
+        count=len(ranked_candidates),
+        retrieval_mode=retrieval_mode,
+    )
+
+    return ranked_candidates
+
+
+def _prepare_context_documents(documents):
+    grouped_documents = {}
+    ordered_group_keys = []
+
+    for document in documents or []:
+        group_key = document_group_key(document)
+        if group_key not in grouped_documents:
+            grouped_documents[group_key] = []
+            ordered_group_keys.append(group_key)
+        grouped_documents[group_key].append(document)
+
+    prepared_documents = []
+    seen_keys = set()
+    remaining_chars = FAST_CONTEXT_CHAR_LIMIT
+
+    group_offsets = {group_key: 0 for group_key in ordered_group_keys}
+
+    while remaining_chars > 0 and len(prepared_documents) < FAST_MAX_CONTEXT_CHUNKS:
+        advanced = False
+
+        for group_key in ordered_group_keys:
+            group_documents = grouped_documents.get(group_key) or []
+            group_offset = group_offsets[group_key]
+
+            while group_offset < len(group_documents):
+                document = group_documents[group_offset]
+                group_offset += 1
+                candidate_key = _page_candidate_key(document)
+                if candidate_key in seen_keys:
+                    continue
+
+                seen_keys.add(candidate_key)
+                normalized_content = _normalized_candidate_text(document)
+                if len(normalized_content) < FAST_MIN_TEXT_CHARS:
+                    continue
+
+                clipped_content = normalized_content[:remaining_chars].rstrip()
+                if not clipped_content:
+                    continue
+
+                prepared_documents.append(
+                    LangChainDocument(
+                        page_content=clipped_content,
+                        metadata=dict(document.metadata),
+                    )
+                )
+                remaining_chars -= len(clipped_content)
+                advanced = True
+                break
+
+            group_offsets[group_key] = group_offset
+
+            if remaining_chars <= 0 or len(prepared_documents) >= FAST_MAX_CONTEXT_CHUNKS:
+                break
+
+        if not advanced:
+            break
+
+    return prepared_documents
+
+
+def _merge_scope_candidates(question: str, *candidate_groups):
+    merged_candidates = [
+        candidate
+        for candidate_group in candidate_groups
+        for candidate in (candidate_group or [])
+    ]
+    return [
+        (document, raw_score)
+        for document, raw_score, _combined_score in _rank_fast_candidates(question, merged_candidates)[:FAST_TOP_K_RESULTS]
+    ]
 
 
 def retrieve_documents(
@@ -878,244 +744,158 @@ def retrieve_documents(
     document_id: str = "",
     user_id: str = "",
 ):
-    return list(
-        _retrieve_documents_cached(
-            question,
-            user_role,
-            scope,
-            normalize_document_id(document_id),
-            normalize_document_id(user_id),
-            VECTOR_CACHE_VERSION,
-        )
-    )
+    from .system import synchronize_document_services
 
-
-def verify_document_embeddings(document_id):
-    normalized_document_id = normalize_document_id(document_id)
-    chunk_count = sum(
-        1
-        for chunk in get_policy_chunks()
-        if normalize_document_id(chunk.metadata.get("document_id")) == normalized_document_id
-    )
-
-    vector_entries = 0
-    vector_ready = False
+    requested_scope = _normalized_query_scope(scope)
+    requested_document_id = normalize_document_id(document_id)
+    requested_user_id = normalize_document_id(user_id)
+    normalized_user_role = normalize_role(user_role)
+    normalized_scope = "all"
+    normalized_document_id = ""
+    normalized_user_id = ""
 
     try:
-        vector_db = get_vector_db()
-        records = vector_db._collection.get(
-            where={"document_id": normalized_document_id},
-            include=["metadatas"],
-        )
-        vector_entries = len(records.get("ids", []))
-        vector_ready = vector_entries > 0
+        synchronize_document_services()
     except Exception:
-        vector_entries = 0
+        logger.exception("Pre-retrieval document synchronization failed.")
+        log_event(
+            "DOCUMENT_SYNC_FAILURE",
+            scope=requested_scope,
+            document_id=requested_document_id,
+            user_id=requested_user_id,
+        )
 
-    return {
-        "document_id": normalized_document_id,
-        "chunk_count": chunk_count,
-        "vector_entries": vector_entries,
-        "ready": chunk_count > 0 and vector_ready,
-    }
+    active_document_ids = _validate_vector_integrity()
+
+    normalized_question = "\n".join(
+        line.strip()
+        for line in str(question or "").splitlines()
+        if line.strip()
+    ) or str(question or "").strip()
+
+    retrieval_started = time.perf_counter()
+    tier_futures = {}
+
+    tier_futures["active"] = FAST_RETRIEVAL_EXECUTOR.submit(
+        _vector_tier_candidates_fast,
+        normalized_question,
+        "collection",
+        normalized_user_role,
+        normalized_scope,
+        "",
+        normalized_user_id,
+        active_document_ids,
+    )
+    active_matches = tier_futures["active"].result()
+    merged_matches = [*active_matches]
+    if any(_safe_vector_similarity(item[1]) >= FAST_MIN_SIMILARITY for item in merged_matches):
+        merged_matches = [
+            item
+            for item in merged_matches
+            if _safe_vector_similarity(item[1]) >= FAST_MIN_SIMILARITY
+        ]
+    active_best_similarity = max((item[2] for item in active_matches), default=0.0)
+
+    final_ranked_candidates = sorted(
+        merged_matches,
+        key=lambda item: (
+            -item[2],
+            -_normalized_lexical_score(normalized_question, item[0]),
+            -_keyword_overlap_count(normalized_question, item[0]),
+            -_safe_vector_similarity(item[1]),
+            -_raw_lexical_score(normalized_question, item[0]),
+            _page_candidate_key(item[0]),
+        ),
+    )
+    final_documents = _prepare_context_documents(
+        [document for document, _raw_score, _combined_score in final_ranked_candidates[:FAST_MAX_CONTEXT_CHUNKS]]
+    )
+    retrieval_elapsed_ms = round((time.perf_counter() - retrieval_started) * 1000, 2)
+
+    log_event(
+        "ACTIVE_RESULTS",
+        question=normalized_question[:200],
+        scope=requested_scope,
+        document_id=requested_document_id,
+        user_id=requested_user_id,
+        count=len(active_matches),
+        best_similarity=round(active_best_similarity, 4),
+        results=candidate_debug_payload(
+            [(document, raw_score) for document, raw_score, _combined_score in active_matches],
+            limit=FAST_TOP_K_RESULTS,
+        ),
+    )
+    log_event(
+        "FINAL_RESULTS",
+        question=normalized_question[:200],
+        scope=requested_scope,
+        document_id=requested_document_id,
+        user_id=requested_user_id,
+        count=len(final_documents),
+        elapsed_ms=retrieval_elapsed_ms,
+        results=candidate_debug_payload([(document, 0.0) for document in final_documents], limit=FAST_MAX_CONTEXT_CHUNKS),
+    )
+
+    return final_documents
+
+
+def _normalized_prompt_question(question: str) -> str:
+    questions = [line.strip() for line in str(question or "").splitlines() if line.strip()]
+    if not questions:
+        return ""
+    if len(questions) == 1:
+        return questions[0]
+    return "\n".join(f"{index}. {item}" for index, item in enumerate(questions, start=1))
+
+
+def format_answer_prompt(context: str, question: str) -> str:
+    started = time.perf_counter()
+    normalized_context = str(context or "").strip()[:FAST_CONTEXT_CHAR_LIMIT]
+    normalized_question = _normalized_prompt_question(question)
+    prompt_text = template.format(context=normalized_context, question=normalized_question)
+    log_event(
+        "CONTEXT_TIME",
+        question=normalized_question[:200],
+        elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+        context_length=len(normalized_context),
+        prompt_length=len(prompt_text),
+    )
+    return prompt_text
+
+
+class _TimedLLMProxy:
+    def __init__(self, llm):
+        self._llm = llm
+
+    def stream(self, *args, **kwargs):
+        started = time.perf_counter()
+        try:
+            for chunk in self._llm.stream(*args, **kwargs):
+                yield chunk
+        finally:
+            log_event(
+                "LLM_TIME",
+                mode="stream",
+                elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+
+    def invoke(self, *args, **kwargs):
+        started = time.perf_counter()
+        try:
+            return self._llm.invoke(*args, **kwargs)
+        finally:
+            log_event(
+                "LLM_TIME",
+                mode="invoke",
+                elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+
+    def __getattr__(self, name):
+        return getattr(self._llm, name)
 
 
 @lru_cache(maxsize=1)
 def get_llm():
-    api_key = os.getenv("OPENAI_API_KEY")
-    base_url = os.getenv("OPENAI_API_BASE")
-    if not api_key or not base_url:
-        raise HTTPException(status_code=503, detail="Language model is not configured.")
+    return _TimedLLMProxy(_service_get_llm())
 
-    try:
-        return ChatOpenAI(
-            model="meta-llama/llama-3-8b-instruct",
-            temperature=0,
-            api_key=api_key,
-            base_url=base_url,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Language model is unavailable: {exc}",
-        ) from exc
-
-
-class Query(BaseModel):
-    question: Optional[str] = ""
-    scope: Optional[str] = "all"
-    document_id: Optional[str] = ""
-
-
-def query_scope(data: Query):
-    scope = (data.scope or "all").strip().lower()
-
-    if scope not in {"all", "company", "my-document"}:
-        scope = "all"
-
-    document_id = normalize_document_id(data.document_id)
-
-    if scope == "my-document" and not document_id:
-        scope = "company"
-
-    return scope, document_id
-
-
-def page_number(document):
-    if not document:
-        return None
-
-    page = document.metadata.get("page")
-    return page + 1 if isinstance(page, int) else None
-
-
-def document_record_for_result(document, db: Session | None = None, record_map=None):
-    if not document:
-        return None
-
-    try:
-        document_id = normalize_document_id(document.metadata.get("document_id"))
-
-        if record_map and document_id in record_map:
-            return record_map[document_id]
-
-        if document_id:
-            record = get_document_by_id(document_id, db=db)
-            if record:
-                return record
-
-        source = document.metadata.get("source")
-        if source:
-            source_name = Path(source).name
-            return get_document_by_filename(source_name, db=db) or get_document_by_original_filename(
-                source_name,
-                db=db,
-            )
-    except Exception:
-        logger.exception("Could not resolve document metadata for query result.")
-
-    return None
-
-
-def document_record_map(documents, db: Session | None = None):
-    document_ids = {
-        normalize_document_id(document.metadata.get("document_id"))
-        for document in documents or []
-        if document
-    }
-    document_ids.discard("")
-
-    if not document_ids:
-        return {}
-
-    try:
-        return get_documents_by_ids(document_ids, db=db)
-    except Exception:
-        logger.exception("Could not bulk-load document metadata for query results.")
-        return {}
-
-
-def resolved_document_name(document, document_record=None):
-    if document_record and document_record.original_filename:
-        return document_record.original_filename
-
-    if not document:
-        return None
-
-    return document.metadata.get("source_name") or source_name(document.metadata.get("source"))
-
-
-def resolved_source_link(document, document_record=None):
-    if document_record and document_record.url:
-        return document_record.url
-
-    if not document:
-        return None
-
-    return document.metadata.get("source_url") or None
-
-
-def document_details(document, db: Session | None = None):
-    return document_details_with_options(document, db=db, with_highlight=True)
-
-
-def document_details_with_options(document, db: Session | None = None, with_highlight: bool = True):
-    if not document:
-        return {
-            "document_name": None,
-            "document_id": None,
-            "page_number": None,
-            "highlighted_pdf_path": None,
-            "highlight_boxes": [],
-            "source_link": None,
-        }
-
-    document_record = document_record_for_result(document, db=db)
-    highlighted_pdf_path, highlight_boxes = None, []
-    if with_highlight:
-        try:
-            highlighted_pdf_path, highlight_boxes = create_highlighted_pdf(
-                document.metadata.get("source", ""),
-                document.metadata.get("page", 0),
-                document.page_content,
-            )
-        except Exception:
-            highlighted_pdf_path, highlight_boxes = None, []
-
-    return {
-        "document_name": resolved_document_name(document, document_record),
-        "document_id": normalize_document_id(
-            document.metadata.get("document_id") or getattr(document_record, "id", "")
-        ),
-        "page_number": page_number(document),
-        "highlighted_pdf_path": highlighted_pdf_path or resolved_source_link(document, document_record),
-        "highlight_boxes": highlight_boxes,
-        "source_link": resolved_source_link(document, document_record),
-    }
-
-
-def sources_payload(documents, db: Session | None = None):
-    if not documents:
-        return []
-
-    record_map = document_record_map(documents, db=db)
-    resolved = {
-        resolved_document_name(
-            document,
-            document_record_for_result(document, db=db, record_map=record_map),
-        )
-        for document in documents
-        if document
-    }
-    return sorted(source for source in resolved if source)
-
-
-def response_headers(details, sources):
-    return {
-        "X-Document-Name": details["document_name"] or "",
-        "X-Document-Id": details["document_id"] or "",
-        "X-Page-Number": str(details["page_number"] or ""),
-        "X-Highlighted-Pdf-Path": details["highlighted_pdf_path"] or "",
-        "X-Source-Link": details["source_link"] or "",
-        "X-Highlight-Boxes": json.dumps(details["highlight_boxes"]),
-        "X-Sources": json.dumps(sources),
-    }
-
-
-def save_chat_history(db: Session, user_id: int, question: str, answer: str, details):
-    chat = ChatHistory(
-        user_id=user_id,
-        question=question,
-        answer=answer,
-        document_name=details["document_name"],
-        page_number=details["page_number"],
-    )
-    db.add(chat)
-    db.commit()
-
-
-def embedding_model_name():
-    return os.getenv(
-        "EMBEDDING_MODEL_NAME",
-        "sentence-transformers/all-MiniLM-L6-v2",
-    )
+__all__ = [name for name in globals() if not name.startswith("_")]

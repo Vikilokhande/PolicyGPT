@@ -29,16 +29,23 @@ export default function Header({
   onLogout,
 }) {
   return (
-    <header className="workspaceHeader">
-      <div className="headerTitle">
+    <header
+      className="workspaceHeader"
+      style={{
+        flexShrink: 0,
+        position: "relative",
+        zIndex: 3,
+      }}
+    >
+      <div className="headerTitle" style={{ minWidth: 0 }}>
         <h2>{title}</h2>
-        <div className="statusPill">
+        <div className="statusPill" style={{ whiteSpace: "nowrap" }}>
           <ShieldCheck size={14} />
           <span>{statusLabel}</span>
         </div>
       </div>
 
-      <div className="headerActions">
+      <div className="headerActions" style={{ minWidth: 0 }}>
         <GlobalSearch
           value={searchValue}
           onChange={onSearchChange}

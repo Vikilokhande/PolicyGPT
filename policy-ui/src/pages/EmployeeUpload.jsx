@@ -1,16 +1,24 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, UploadCloud } from "lucide-react";
 import UploadDropzone from "../upload/UploadDropzone";
 import { uploadDocumentWithProgress } from "../services/documentService";
 
-export default function EmployeeUpload({ onUploadComplete }) {
+export default function EmployeeUpload({
+  onUploadComplete,
+  role = "employee",
+  title = "Upload PDF",
+  description = "Drag a file in, upload it, then return to chat.",
+  initialFile = null,
+  autoUpload = false,
+}) {
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState({ stage: "idle", label: "Ready", progress: 0 });
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
+  const autoUploadKeyRef = useRef("");
 
-  async function handleUpload() {
+  const handleUpload = useCallback(async () => {
     if (!file || uploading) {
       return;
     }
@@ -19,29 +27,55 @@ export default function EmployeeUpload({ onUploadComplete }) {
     setError("");
 
     try {
+      console.log("Uploading file from chat:", file.name);
       const result = await uploadDocumentWithProgress({
         file,
-        mode: "employee",
+        mode: role,
+        documentMode: "temporary",
         onProgress: setProgress,
         onStageChange: setStage,
       });
 
-      onUploadComplete(result.document);
+      console.log("Upload completed:", result.document?.backendDocumentId ?? result.document?.documentId ?? "");
+      await onUploadComplete?.(result.document);
       setFile(null);
     } catch (requestError) {
-      setError(requestError.message);
+      setError(requestError?.message || "Unable to upload this PDF right now.");
     } finally {
       setUploading(false);
     }
-  }
+  }, [file, onUploadComplete, role, uploading]);
+
+  useEffect(() => {
+    if (initialFile) {
+      setFile(initialFile);
+      setError("");
+      autoUploadKeyRef.current = "";
+    }
+  }, [initialFile]);
+
+  useEffect(() => {
+    if (!autoUpload || !file || uploading) {
+      return;
+    }
+
+    const uploadKey = [file.name, file.size, file.lastModified].join(":");
+
+    if (autoUploadKeyRef.current === uploadKey) {
+      return;
+    }
+
+    autoUploadKeyRef.current = uploadKey;
+    void handleUpload();
+  }, [autoUpload, file, handleUpload, uploading]);
 
   return (
     <div className="compactCenterPage">
       <section className="glassPanel uploadPanelCompact">
         <div className="sectionHeading sectionHeadingCompact">
           <div>
-            <h3>Upload PDF</h3>
-            <p>Drag a file in, upload it, then return to chat.</p>
+            <h3>{title}</h3>
+            <p>{description}</p>
           </div>
         </div>
 

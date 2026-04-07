@@ -1,28 +1,124 @@
+import os
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
 
-DATABASE_URL="mysql+pymysql://root:Manohar%4045@127.0.0.1:3307/policy_ai"
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-engine=create_engine(
 
-DATABASE_URL,
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
 
-pool_pre_ping=True
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError, AttributeError):
+        return default
 
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+
+    if value is None:
+        return default
+
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _normalize_database_url(url: str) -> str:
+    normalized = str(url or "").strip()
+
+    if normalized.startswith("mysql://"):
+        return normalized.replace("mysql://", "mysql+pymysql://", 1)
+
+    return normalized
+
+
+def _build_database_url() -> str:
+    configured_url = _normalize_database_url(
+        os.getenv("DATABASE_URL") or os.getenv("MYSQL_DATABASE_URL") or ""
+    )
+
+    if configured_url:
+        return configured_url
+
+    host = (os.getenv("DB_HOST") or "127.0.0.1").strip()
+    port = (os.getenv("DB_PORT") or "3307").strip()
+    name = (os.getenv("DB_NAME") or "policy_ai").strip()
+    user = (os.getenv("DB_USER") or "root").strip()
+    password = os.getenv("DB_PASSWORD")
+
+    if password is None:
+        raise RuntimeError(
+            "Database configuration missing. Set DATABASE_URL or DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD."
+        )
+
+    return (
+        f"mysql+pymysql://{quote_plus(user)}:{quote_plus(password)}"
+        f"@{host}:{port}/{name}"
+    )
+
+
+def _build_connect_args() -> dict:
+    connect_args = {
+        "connect_timeout": _env_int("DB_CONNECT_TIMEOUT", 10),
+        "charset": (os.getenv("DB_CHARSET") or "utf8mb4").strip(),
+    }
+
+    read_timeout = _env_int("DB_READ_TIMEOUT", 30)
+    write_timeout = _env_int("DB_WRITE_TIMEOUT", 30)
+
+    if read_timeout > 0:
+        connect_args["read_timeout"] = read_timeout
+
+    if write_timeout > 0:
+        connect_args["write_timeout"] = write_timeout
+
+    if _env_bool("DB_SSL_DISABLED", False):
+        return connect_args
+
+    ssl_mode = (os.getenv("DB_SSL_MODE") or "").strip().lower()
+    ssl_options = {}
+
+    for env_name, ssl_key in (
+        ("DB_SSL_CA", "ca"),
+        ("DB_SSL_CERT", "cert"),
+        ("DB_SSL_KEY", "key"),
+    ):
+        value = (os.getenv(env_name) or "").strip()
+
+        if value:
+            ssl_options[ssl_key] = value
+
+    if ssl_mode in {"require", "required", "verify_ca", "verify_identity"} or ssl_options:
+        connect_args["ssl"] = ssl_options
+
+    return connect_args
+
+
+DATABASE_URL = _build_database_url()
+
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    pool_recycle=_env_int("DB_POOL_RECYCLE", 1800),
+    pool_size=_env_int("DB_POOL_SIZE", 5),
+    max_overflow=_env_int("DB_MAX_OVERFLOW", 10),
+    pool_timeout=_env_int("DB_POOL_TIMEOUT", 30),
+    pool_use_lifo=_env_bool("DB_POOL_USE_LIFO", True),
+    connect_args=_build_connect_args(),
 )
 
-SessionLocal=sessionmaker(
-
-autocommit=False,
-
-autoflush=False,
-
-bind=engine
-
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine,
 )
 
-Base=declarative_base()
+Base = declarative_base()
 
 
 def ensure_policy_documents_schema():
@@ -50,6 +146,44 @@ def ensure_policy_documents_schema():
                         "WHEN LOWER(CAST(role AS CHAR)) = 'management' AND LOWER(portal_role) = 'employee' THEN 'management' "
                         "WHEN LOWER(portal_role) NOT IN ('employee', 'admin', 'management', 'hr') THEN LOWER(CAST(role AS CHAR)) "
                         "ELSE portal_role END"
+                    )
+                )
+
+    if inspector.has_table("chat_history"):
+        with engine.begin() as connection:
+            chat_columns={column["name"] for column in inspect(connection).get_columns("chat_history")}
+
+            if "conversation_id" not in chat_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE chat_history ADD COLUMN conversation_id VARCHAR(120) NULL"
+                    )
+                )
+
+            if "conversation_title" not in chat_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE chat_history ADD COLUMN conversation_title VARCHAR(255) NULL"
+                    )
+                )
+
+            refreshed_chat_columns={column["name"] for column in inspect(connection).get_columns("chat_history")}
+
+            if "conversation_id" in refreshed_chat_columns:
+                connection.execute(
+                    text(
+                        "UPDATE chat_history "
+                        "SET conversation_id = CONCAT('legacy:', CAST(id AS CHAR)) "
+                        "WHERE conversation_id IS NULL OR conversation_id = ''"
+                    )
+                )
+
+            if "conversation_title" in refreshed_chat_columns:
+                connection.execute(
+                    text(
+                        "UPDATE chat_history "
+                        "SET conversation_title = LEFT(question, 255) "
+                        "WHERE conversation_title IS NULL OR conversation_title = ''"
                     )
                 )
 

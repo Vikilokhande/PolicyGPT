@@ -8,7 +8,8 @@ export default function ChatInput({
 }) {
   const [isFocused, setIsFocused] = useState(false);
 
-  const handleSubmit = () => {
+  const handleSubmit = (event) => {
+    event?.preventDefault();
     const text = value.trim();
 
     if (!text || disabled) {
@@ -30,7 +31,7 @@ export default function ChatInput({
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
-            handleSubmit();
+            handleSubmit(event);
           }
         }}
         disabled={disabled}

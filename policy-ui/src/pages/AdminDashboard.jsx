@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
@@ -8,7 +8,6 @@ import { buildAnalyticsSnapshot } from "../services/analyticsService";
 import { updateHrRequest } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
-const HRDashboard = lazy(() => import("./HRDashboard"));
 const PolicyManagement = lazy(() => import("./PolicyManagement"));
 const UserAnalytics = lazy(() => import("./UserAnalytics"));
 const QueriesPage = lazy(() => import("./QueriesPage"));
@@ -16,24 +15,16 @@ const AdminRequestsPage = lazy(() => import("./AdminRequestsPage"));
 const AdminSettingsPage = lazy(() => import("./AdminSettingsPage"));
 const ProfilePage = lazy(() => import("./ProfilePage"));
 
-const navItems = [
-  { label: "Analytics", to: "/admin/analytics", icon: "BarChart3" },
-  { label: "Policies", to: "/admin/policies", icon: "FileText" },
-  { label: "Users", to: "/admin/users", icon: "Users" },
-  { label: "Queries", to: "/admin/queries", icon: "MessageSquare" },
-  { label: "HR Requests", to: "/admin/requests", icon: "Briefcase" },
-  { label: "Assistant", to: "/admin/assistant", icon: "MessageSquare" },
-  { label: "Settings", to: "/admin/settings", icon: "Settings" },
-];
-
 export default function AdminDashboard() {
   const { user, token } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const assistant = useAssistantWorkspace({
     user,
     token,
     role: "admin",
   });
+  const { startNewChat } = assistant;
   const [analyticsRevision, setAnalyticsRevision] = useState(0);
   const [snapshot, setSnapshot] = useState(() => buildAnalyticsSnapshot());
 
@@ -49,10 +40,26 @@ export default function AdminDashboard() {
     setSnapshot(buildAnalyticsSnapshot());
   }, [analyticsRevision]);
 
+  useEffect(() => {
+    if (!user?.id || !token) {
+      return;
+    }
+
+    const bootKey = `docktalk-chat-boot:admin:${user.id}`;
+
+    if (sessionStorage.getItem(bootKey) === token) {
+      return;
+    }
+
+    sessionStorage.setItem(bootKey, token);
+    startNewChat();
+    navigate("/admin/chat", { replace: true });
+  }, [navigate, startNewChat, token, user?.id]);
+
   function handlePolicyUpload(document) {
     assistant.handleUploadComplete(document, {
-      scope: "company",
-      message: `${document.name} uploaded successfully. Embedding will continue in the background.`,
+      scope: document.temporary ? "my-document" : "company",
+      message: `${document.name} uploaded successfully as a ${document.temporary ? "temporary" : "permanent"} document. Embedding will continue in the background.`,
     });
     setAnalyticsRevision((current) => current + 1);
   }
@@ -63,50 +70,74 @@ export default function AdminDashboard() {
     setAnalyticsRevision((current) => current + 1);
   }
 
+  const sidebarSections = [
+    {
+      title: "Assistant",
+      items: [{ label: "Chat", to: "/admin/chat", icon: "MessageSquare" }],
+    },
+    {
+      title: "Management",
+      items: [
+        { label: "Policies", to: "/admin/policies", icon: "FileText" },
+        { label: "Users", to: "/admin/users", icon: "Users" },
+        { label: "Requests", to: "/admin/requests", icon: "Briefcase" },
+      ],
+    },
+  ];
+
+  const accountItems = [
+    { label: "Settings", to: "/admin/settings", icon: "Settings" },
+    { label: "Profile", to: "/admin/profile", icon: "UserRound" },
+  ];
+
   return (
     <>
       <WorkspaceShell
         appName="DockTalk Admin"
         workspaceName="Admin Workspace"
-        navItems={navItems}
-        headerTitle="Admin Workspace"
+        sidebarSections={sidebarSections}
+        accountItems={accountItems}
+        headerTitle="Assistant Workspace"
         searchValue={assistant.searchValue}
         onSearchChange={assistant.setSearchValue}
-        searchPlaceholder="Search analytics, policies, queries, or chat"
-        statusLabel={assistant.busy ? "Processing" : "Assistant ready"}
+        searchPlaceholder="Search policies, users, requests, or chat"
+        statusLabel={assistant.statusLabel}
         user={user}
         history={{
+          showHistory: true,
           sessions: assistant.sessions,
           activeSessionId: assistant.activeSession?.id,
           searchTerm: assistant.historySearch,
           onSearchChange: assistant.setHistorySearch,
           onSelectSession: (sessionId) => {
             assistant.selectSession(sessionId);
-            navigate("/admin/assistant");
+            navigate("/admin/chat");
           },
           onRenameSession: assistant.renameSession,
           onDeleteSession: assistant.deleteSession,
           onNewChat: () => {
             assistant.startNewChat();
-            navigate("/admin/assistant");
+            navigate("/admin/chat");
           },
         }}
         profileMenuItems={[
           { label: "Profile", onClick: () => navigate("/admin/profile") },
-          { label: "Chat history", onClick: () => navigate("/admin/assistant") },
           { label: "Settings", onClick: () => navigate("/admin/settings") },
         ]}
       >
         <Suspense fallback={<div className="panelLoader">Loading page...</div>}>
           <Routes>
-            <Route index element={<Navigate to="analytics" replace />} />
-            <Route path="analytics" element={<HRDashboard snapshot={snapshot} />} />
+            <Route index element={<Navigate to="chat" replace />} />
+            <Route path="analytics" element={<Navigate to="../chat" replace />} />
             <Route
               path="policies"
               element={
                 <PolicyManagement
-                  policies={assistant.documents.filter((document) => document.origin === "policy")}
+                  documents={Array.isArray(assistant.documents) ? assistant.documents.filter((document) => document.origin !== "reference") : []}
+                  initialUploadFile={location.state?.uploadFile || null}
                   onUploadComplete={handlePolicyUpload}
+                  onDocumentAction={assistant.runDocumentAction}
+                  documentActionState={assistant.documentActionState}
                   searchValue={assistant.searchValue}
                 />
               }
@@ -136,21 +167,28 @@ export default function AdminDashboard() {
               }
             />
             <Route
-              path="assistant"
+              path="chat"
               element={
                 <EmployeeChat
                   role="admin"
                   session={assistant.activeSession}
                   messages={assistant.filteredMessages}
                   busy={assistant.busy}
+                  workflowState={assistant.workspaceUiState}
                   onSend={assistant.sendMessage}
+                  onInputFocus={assistant.notifyInputFocus}
+                  onInputBlur={assistant.notifyInputBlur}
                   searchScope={assistant.searchScope}
                   onChangeScope={assistant.setSearchScope}
                   activeDocument={assistant.activeDocument}
                   documents={assistant.filteredDocuments}
                   onSelectDocument={assistant.selectDocument}
                   searchValue={assistant.searchValue}
-                  onOpenUpload={() => navigate("/admin/policies")}
+                  onOpenUpload={(file) =>
+                    navigate("/admin/policies", {
+                      state: file ? { uploadFile: file } : undefined,
+                    })
+                  }
                   canUpload
                   quickActions={[
                     {
@@ -165,6 +203,7 @@ export default function AdminDashboard() {
                 />
               }
             />
+            <Route path="assistant" element={<Navigate to="../chat" replace />} />
             <Route path="settings" element={<AdminSettingsPage snapshot={snapshot} />} />
             <Route
               path="profile"
@@ -177,7 +216,7 @@ export default function AdminDashboard() {
                 />
               }
             />
-            <Route path="*" element={<Navigate to="analytics" replace />} />
+            <Route path="*" element={<Navigate to="chat" replace />} />
           </Routes>
         </Suspense>
       </WorkspaceShell>

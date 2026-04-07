@@ -1,25 +1,61 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UploadCloud } from "lucide-react";
 import UploadDropzone from "../upload/UploadDropzone";
-import { uploadDocumentWithProgress } from "../services/documentService";
+import { getDocumentModeLabel, uploadDocumentWithProgress } from "../services/documentService";
+import IconButton from "../ui/IconButton";
 
-export default function PolicyManagement({ policies, onUploadComplete, searchValue }) {
+function formatDate(value) {
+  if (!value) {
+    return "Recently added";
+  }
+
+  return new Date(value).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function getDocumentActionId(document) {
+  return Number.isFinite(document?.backendDocumentId) ? document.backendDocumentId : null;
+}
+
+export default function PolicyManagement({
+  documents = [],
+  initialUploadFile = null,
+  onUploadComplete,
+  onDocumentAction,
+  documentActionState = {},
+  searchValue = "",
+}) {
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState({ label: "Ready" });
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const [documentMode, setDocumentMode] = useState("permanent");
+  const [actionHint, setActionHint] = useState("");
+  const [pendingUpdateDocument, setPendingUpdateDocument] = useState(null);
+  const updateInputRef = useRef(null);
+  const autoUploadKeyRef = useRef("");
+  const safeDocuments = useMemo(() => (Array.isArray(documents) ? documents : []), [documents]);
 
-  const filteredPolicies = useMemo(() => {
+  const filteredDocuments = useMemo(() => {
     if (!searchValue.trim()) {
-      return policies;
+      return safeDocuments;
     }
 
     const query = searchValue.toLowerCase();
-    return policies.filter((policy) => policy.name.toLowerCase().includes(query));
-  }, [policies, searchValue]);
+    return safeDocuments.filter((document) => {
+      const content =
+        `${document.name || ""} ${document.scopeLabel || ""} ${getDocumentModeLabel(document)}`
+          .toLowerCase();
+      return content.includes(query);
+    });
+  }, [safeDocuments, searchValue]);
 
-  async function handleUpload() {
+  const handleUpload = useCallback(async () => {
     if (!file || uploading) {
       return;
     }
@@ -28,19 +64,97 @@ export default function PolicyManagement({ policies, onUploadComplete, searchVal
     setError("");
 
     try {
+      console.log("Uploading file from chat:", file.name);
       const result = await uploadDocumentWithProgress({
         file,
         mode: "admin",
+        documentMode,
         onProgress: setProgress,
         onStageChange: setStage,
       });
-      onUploadComplete(result.document);
+      console.log("Upload completed:", result.document?.backendDocumentId ?? result.document?.documentId ?? "");
+      await onUploadComplete?.(result.document);
       setFile(null);
+      setActionHint("");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(requestError?.message || "Unable to upload this PDF right now.");
     } finally {
       setUploading(false);
     }
+  }, [documentMode, file, onUploadComplete, uploading]);
+
+  useEffect(() => {
+    if (initialUploadFile) {
+      setFile(initialUploadFile);
+      setError("");
+      autoUploadKeyRef.current = "";
+    }
+  }, [initialUploadFile]);
+
+  useEffect(() => {
+    if (!initialUploadFile || !file || uploading) {
+      return;
+    }
+
+    const uploadKey = [file.name, file.size, file.lastModified].join(":");
+
+    if (autoUploadKeyRef.current === uploadKey) {
+      return;
+    }
+
+    autoUploadKeyRef.current = uploadKey;
+    void handleUpload();
+  }, [file, handleUpload, initialUploadFile, uploading]);
+
+  async function handleAction(action, document, options = {}) {
+    setActionHint("");
+    try {
+      const result = await onDocumentAction?.(action, document, options);
+
+      if (result !== false) {
+        setActionHint(
+          action === "delete"
+            ? `${document.name} was removed from the library.`
+            : action === "reindex"
+              ? `${document.name} is reindexing and the status badge will refresh automatically.`
+              : `${document.name} is being replaced with the new PDF.`
+        );
+      }
+    } catch (actionError) {
+      console.error(`Document ${action} failed`, actionError);
+      setError(actionError?.message || "Unable to complete that document action.");
+    }
+  }
+
+  function openUpdatePicker(document) {
+    if (!document?.isActionable) {
+      setActionHint(
+        document?.temporary
+          ? "Temporary session document is not ready for backend actions."
+          : "Document not indexed yet."
+      );
+      return;
+    }
+
+    setPendingUpdateDocument(document);
+    setActionHint(`Choose a replacement PDF for ${document.name}.`);
+
+    if (updateInputRef.current) {
+      updateInputRef.current.value = "";
+      updateInputRef.current.click();
+    }
+  }
+
+  async function handleReplacementSelected(event) {
+    const nextFile = event.target.files?.[0];
+
+    if (!nextFile || !pendingUpdateDocument) {
+      setPendingUpdateDocument(null);
+      return;
+    }
+
+    await handleAction("update", pendingUpdateDocument, { file: nextFile });
+    setPendingUpdateDocument(null);
   }
 
   return (
@@ -48,12 +162,35 @@ export default function PolicyManagement({ policies, onUploadComplete, searchVal
       <section className="glassPanel">
         <div className="sectionHeading">
           <div>
-            <h3>Policies</h3>
-            <p>Upload policy PDFs without changing the current backend workflow.</p>
+            <h3>Document upload</h3>
+            <p>Admins can upload permanent or temporary PDFs without changing the current backend workflow.</p>
           </div>
+          <span className="pill">Admin only</span>
+        </div>
+
+        <div className="uploadMeta">
+          <label className="helperText" htmlFor="admin-document-mode">
+            Document type
+          </label>
+          <select
+            id="admin-document-mode"
+            className="fieldInput"
+            value={documentMode}
+            onChange={(event) => setDocumentMode(event.target.value)}
+          >
+            <option value="permanent">Permanent</option>
+            <option value="temporary">Temporary</option>
+          </select>
         </div>
 
         <UploadDropzone file={file} onFileSelect={setFile} compact />
+        <input
+          ref={updateInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          style={{ display: "none" }}
+          onChange={handleReplacementSelected}
+        />
 
         <div className="uploadMeta">
           <div className="progressBar">
@@ -63,39 +200,127 @@ export default function PolicyManagement({ policies, onUploadComplete, searchVal
         </div>
 
         {error ? <div className="errorBanner">{error}</div> : null}
+        {actionHint ? <div className="helperText">{actionHint}</div> : null}
 
         <button type="button" className="primaryButton" onClick={handleUpload} disabled={!file || uploading}>
           <UploadCloud size={16} />
-          {uploading ? stage.label : "Upload policy"}
+          {uploading ? stage.label : "Upload PDF"}
         </button>
       </section>
 
       <section className="glassPanel">
         <div className="sectionHeading">
           <div>
-            <h3>Policy library</h3>
-            <p>Current policies visible in the admin workspace.</p>
+            <h3>Document library</h3>
+            <p>Admins can view both permanent and temporary documents, plus admin-only controls.</p>
           </div>
         </div>
 
         <div className="listPanel">
-          {filteredPolicies.length ? (
-            filteredPolicies.map((policy) => (
-              <div key={policy.id} className="requestRow">
-                <div>
-                  <strong>{policy.name}</strong>
-                  <p>{policy.scopeLabel || "Company policy"}</p>
-                </div>
-                <div className="requestMeta">
-                  <span className="pill">Active</span>
-                  <span className="pill">Indexed</span>
-                </div>
-              </div>
-            ))
+          {Array.isArray(filteredDocuments) && filteredDocuments.length ? (
+            filteredDocuments.map((document) => {
+                const actionId = getDocumentActionId(document);
+                const actionBusy = actionId !== null ? Boolean(documentActionState[actionId]) : false;
+                const actionDisabledReason = document.isActionable
+                  ? ""
+                  : document.temporary
+                    ? "Temporary session document"
+                    : "Document not indexed yet";
+
+                return (
+                  <div
+                    key={document.id ?? `${document.name}-${document.addedAt}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 16,
+                      padding: 16,
+                      borderRadius: 16,
+                      border: "1px solid var(--border)",
+                      background: "rgba(148, 163, 184, 0.05)",
+                    }}
+                    >
+                    <div style={{ minWidth: 0, flex: 1, display: "grid", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <strong style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {document.name}
+                        </strong>
+                        <span className="pill">{getDocumentModeLabel(document)}</span>
+                        <span
+                          className={`statusBadge ${
+                            document.status === "embedded"
+                              ? "statusBadgeEmbedded"
+                              : document.status === "failed"
+                                ? "statusBadgeFailed"
+                                : "statusBadgeProcessing"
+                          }`}
+                        >
+                          {document.status || "processing"}
+                        </span>
+                      </div>
+                      <p style={{ margin: 0 }}>{document.scopeLabel || "Document"}</p>
+                      <p style={{ margin: 0, color: "var(--text-muted)" }}>
+                        Updated {formatDate(document.lastReferencedAt || document.addedAt)}
+                      </p>
+                      {!document.isActionable ? (
+                        <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 12 }}>
+                          {actionDisabledReason}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        gap: 6,
+                        width: 48,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <IconButton
+                        icon={actionBusy && documentActionState[actionId] === "update" ? "spinner" : "edit"}
+                        iconClassName={actionBusy && documentActionState[actionId] === "update" ? "spin" : ""}
+                        label="Replace document"
+                        title={actionDisabledReason || "Replace document"}
+                        iconOnly
+                        quiet
+                        compact
+                        disabled={!document.isActionable || actionBusy}
+                        onClick={() => openUpdatePicker(document)}
+                      />
+                      <IconButton
+                        icon={actionBusy && documentActionState[actionId] === "reindex" ? "spinner" : "refresh"}
+                        iconClassName={actionBusy && documentActionState[actionId] === "reindex" ? "spin" : ""}
+                        label="Reindex document"
+                        title={actionDisabledReason || "Reindex document"}
+                        iconOnly
+                        quiet
+                        compact
+                        disabled={!document.isActionable || actionBusy}
+                        onClick={() => handleAction("reindex", document)}
+                      />
+                      <IconButton
+                        icon={actionBusy && documentActionState[actionId] === "delete" ? "spinner" : "delete"}
+                        iconClassName={actionBusy && documentActionState[actionId] === "delete" ? "spin" : ""}
+                        label="Delete document"
+                        title={actionDisabledReason || "Delete document"}
+                        iconOnly
+                        quiet
+                        compact
+                        disabled={!document.isActionable || actionBusy}
+                        onClick={() => handleAction("delete", document)}
+                      />
+                    </div>
+                  </div>
+                );
+              })
           ) : (
             <div className="emptyStateCard">
-              <strong>No policies yet</strong>
-              <span>Upload a policy PDF to populate the admin library.</span>
+              <strong>No documents yet</strong>
+              <span>Upload a permanent or temporary PDF to populate the admin library.</span>
             </div>
           )}
         </div>

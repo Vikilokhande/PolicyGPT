@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
+import Modal from "../ui/Modal";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
 import { createHrRequest, getRequestsForUser } from "../services/hrService";
 
@@ -12,18 +13,12 @@ const EmployeeRequestsPage = lazy(() => import("./EmployeeRequestsPage"));
 const HRContactPage = lazy(() => import("./HRContactPage"));
 const ProfilePage = lazy(() => import("./ProfilePage"));
 
-const navItems = [
-  { label: "Chat", to: "/employee/chat", icon: "MessageSquare" },
-  { label: "Upload Document", to: "/employee/upload", icon: "Upload" },
-  { label: "My Requests", to: "/employee/requests", icon: "FileText" },
-  { label: "HR Contact", to: "/employee/hr-contact", icon: "Users" },
-  { label: "Profile", to: "/employee/profile", icon: "Settings" },
-];
-
 export default function EmployeeDashboard() {
   const { user, token } = useAuth();
   const navigate = useNavigate();
   const [requests, setRequests] = useState([]);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [pendingChatUploadFile, setPendingChatUploadFile] = useState(null);
   const uploadOnlyFilter = useMemo(() => (document) => document.origin === "upload", []);
   const assistant = useAssistantWorkspace({
     user,
@@ -31,6 +26,7 @@ export default function EmployeeDashboard() {
     role: "employee",
     documentFilter: uploadOnlyFilter,
   });
+  const { startNewChat } = assistant;
 
   useEffect(() => {
     if (!user) {
@@ -39,6 +35,22 @@ export default function EmployeeDashboard() {
 
     setRequests(getRequestsForUser(user));
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.id || !token) {
+      return;
+    }
+
+    const bootKey = `docktalk-chat-boot:employee:${user.id}`;
+
+    if (sessionStorage.getItem(bootKey) === token) {
+      return;
+    }
+
+    sessionStorage.setItem(bootKey, token);
+    startNewChat();
+    navigate("/employee/chat", { replace: true });
+  }, [navigate, startNewChat, token, user?.id]);
 
   const filteredRequests = useMemo(() => {
     if (!assistant.searchValue.trim()) {
@@ -57,6 +69,8 @@ export default function EmployeeDashboard() {
     assistant.handleUploadComplete(document, {
       scope: "my-document",
     });
+    setPendingChatUploadFile(null);
+    setUploadModalOpen(false);
     navigate("/employee/chat");
   }
 
@@ -71,27 +85,51 @@ export default function EmployeeDashboard() {
     navigate("/employee/requests");
   }
 
+  const sidebarSections = [
+    {
+      title: "Tools",
+      items: [
+        {
+          label: "Upload Document",
+          icon: "Upload",
+          onClick: () => setUploadModalOpen(true),
+        },
+        { label: "HR Requests", to: "/employee/requests", icon: "Briefcase" },
+      ],
+    },
+  ];
+
+  const accountItems = [{ label: "Profile", to: "/employee/profile", icon: "UserRound" }];
+
   return (
     <>
       <WorkspaceShell
         appName="DockTalk Assistant"
         workspaceName="Employee Workspace"
-        navItems={navItems}
-        headerTitle="Employee Workspace"
+        sidebarSections={sidebarSections}
+        accountItems={accountItems}
+        headerTitle="Assistant Workspace"
         searchValue={assistant.searchValue}
         onSearchChange={assistant.setSearchValue}
-        searchPlaceholder="Search queries, documents, or requests"
-        statusLabel={assistant.busy ? "Processing" : "Assistant ready"}
+        searchPlaceholder="Search conversations or requests"
+        statusLabel={assistant.statusLabel}
         user={user}
         history={{
+          showHistory: true,
           sessions: assistant.sessions,
           activeSessionId: assistant.activeSession?.id,
           searchTerm: assistant.historySearch,
           onSearchChange: assistant.setHistorySearch,
-          onSelectSession: assistant.selectSession,
+          onSelectSession: (sessionId) => {
+            assistant.selectSession(sessionId);
+            navigate("/employee/chat");
+          },
           onRenameSession: assistant.renameSession,
           onDeleteSession: assistant.deleteSession,
-          onNewChat: assistant.startNewChat,
+          onNewChat: () => {
+            assistant.startNewChat();
+            navigate("/employee/chat");
+          },
         }}
         profileMenuItems={[
           { label: "Profile", onClick: () => navigate("/employee/profile") },
@@ -110,22 +148,25 @@ export default function EmployeeDashboard() {
                   session={assistant.activeSession}
                   messages={assistant.filteredMessages}
                   busy={assistant.busy}
+                  workflowState={assistant.workspaceUiState}
                   onSend={assistant.sendMessage}
+                  onInputFocus={assistant.notifyInputFocus}
+                  onInputBlur={assistant.notifyInputBlur}
                   searchScope={assistant.searchScope}
                   onChangeScope={assistant.setSearchScope}
                   activeDocument={assistant.activeDocument}
                   documents={assistant.filteredDocuments}
                   onSelectDocument={assistant.selectDocument}
                   searchValue={assistant.searchValue}
-                  onOpenUpload={() => navigate("/employee/upload")}
+                  onOpenUpload={(file) => {
+                    setPendingChatUploadFile(file || null);
+                    setUploadModalOpen(true);
+                  }}
                   canUpload
                 />
               }
             />
-            <Route
-              path="upload"
-              element={<EmployeeUpload onUploadComplete={handleUploadComplete} />}
-            />
+            <Route path="upload" element={<Navigate to="../chat" replace />} />
             <Route
               path="requests"
               element={<EmployeeRequestsPage requests={filteredRequests} />}
@@ -149,6 +190,24 @@ export default function EmployeeDashboard() {
           </Routes>
         </Suspense>
       </WorkspaceShell>
+
+      <Modal
+        open={uploadModalOpen}
+        title="Upload Document"
+        subtitle="Add a temporary PDF and continue chatting in the same workspace."
+        onClose={() => {
+          setPendingChatUploadFile(null);
+          setUploadModalOpen(false);
+        }}
+      >
+        <Suspense fallback={<div className="panelLoader">Loading upload...</div>}>
+          <EmployeeUpload
+            initialFile={pendingChatUploadFile}
+            autoUpload={Boolean(pendingChatUploadFile)}
+            onUploadComplete={handleUploadComplete}
+          />
+        </Suspense>
+      </Modal>
 
       <ToastViewport toasts={assistant.toasts} />
     </>

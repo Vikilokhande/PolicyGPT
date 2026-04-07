@@ -1,4 +1,3 @@
-import { Activity, BarChart3, FileText, SearchCheck, Users } from "lucide-react";
 import {
   Area,
   AreaChart,
@@ -8,102 +7,133 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import ChartCard from "../analytics/ChartCard";
-import StatCard from "../admin/StatCard";
+
+function MetricTile({ label, value }) {
+  return (
+    <div
+      className="surfaceStat"
+      style={{
+        minWidth: 0,
+        padding: 16,
+        borderRadius: 16,
+        background: "rgba(148, 163, 184, 0.05)",
+      }}
+    >
+      <span style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em" }}>{label}</span>
+      <strong style={{ fontSize: 24, marginTop: 8 }}>{value}</strong>
+    </div>
+  );
+}
+
+function RankedList({ title, subtitle, items, valueSuffix }) {
+  return (
+    <section className="glassPanel" style={{ padding: 18 }}>
+      <div className="sectionHeading" style={{ marginBottom: 12 }}>
+        <div>
+          <h3>{title}</h3>
+          <p>{subtitle}</p>
+        </div>
+      </div>
+
+      <div className="rankList">
+        {items.length ? (
+          items.map((item) => (
+            <div key={item.label || item.topic} className="rankItem" style={{ padding: 10 }}>
+              <strong>{item.label || item.topic}</strong>
+              <span>{item.value} {valueSuffix}</span>
+            </div>
+          ))
+        ) : (
+          <div className="emptyStateCard">
+            <strong>No data yet</strong>
+            <span>Activity will appear here as users interact with the workspace.</span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
 
 export default function HRDashboard({ snapshot }) {
   return (
-    <div className="pageStack">
-      <div className="heroPanel heroPanelAdmin">
-        <div className="heroPanelCopy">
-          <span className="eyebrow">Analytics dashboard</span>
-          <h1>Operational visibility for HR and policy teams.</h1>
-          <p>
-            Review activity, query volume, uploaded documents, and the topics employees
-            search for most often.
-          </p>
-        </div>
-        <div className="heroPanelAside">
-          <div className="surfaceStat">
-            <strong>{snapshot.topTopics[0]?.topic || "No topic yet"}</strong>
-            <span>Most searched topic</span>
-          </div>
-          <div className="surfaceStat">
-            <strong>{snapshot.requests.filter((request) => request.status === "open").length}</strong>
-            <span>Open HR requests</span>
-          </div>
+    <div className="pageStack" style={{ gap: 18 }}>
+      <div className="sectionHeading" style={{ marginBottom: 0 }}>
+        <div>
+          <span className="eyebrow">Analytics</span>
+          <h3>HR workspace insights</h3>
+          <p>Monitor usage, queries, and recent activity in a compact layout.</p>
         </div>
       </div>
 
-      <div className="statGrid">
-        {snapshot.metrics.map((metric, index) => {
-          const icons = [Users, Activity, SearchCheck, FileText];
-          const Icon = icons[index] || BarChart3;
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+          gap: 12,
+        }}
+      >
+        {snapshot.metrics.map((metric) => (
+          <MetricTile key={metric.label} label={metric.label} value={metric.value} />
+        ))}
+      </div>
 
-          return (
-            <StatCard
-              key={metric.label}
-              icon={Icon}
-              tone={metric.tone}
-              label={metric.label}
-              value={metric.value}
+      <section className="glassPanel" style={{ padding: 18 }}>
+        <div className="sectionHeading" style={{ marginBottom: 12 }}>
+          <div>
+            <h3>Queries per day</h3>
+            <p>Recent employee question activity.</p>
+          </div>
+        </div>
+
+        <ResponsiveContainer width="100%" height={240}>
+          <AreaChart data={snapshot.queryTrend}>
+            <defs>
+              <linearGradient id="queriesGradientCompact" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" stopColor="#4f8cff" stopOpacity={0.42} />
+                <stop offset="100%" stopColor="#4f8cff" stopOpacity={0.02} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke="rgba(148, 163, 184, 0.14)" vertical={false} />
+            <XAxis dataKey="label" tick={{ fill: "#91a4c7", fontSize: 11 }} />
+            <YAxis tick={{ fill: "#91a4c7", fontSize: 11 }} allowDecimals={false} />
+            <Tooltip
+              contentStyle={{
+                background: "rgba(8, 15, 28, 0.96)",
+                border: "1px solid rgba(148, 163, 184, 0.16)",
+                borderRadius: 16,
+              }}
             />
-          );
-        })}
-      </div>
+            <Area
+              type="monotone"
+              dataKey="value"
+              stroke="#4f8cff"
+              fill="url(#queriesGradientCompact)"
+              strokeWidth={2}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </section>
 
-      <div className="chartGrid">
-        <ChartCard title="Queries per day" subtitle="Recent employee question activity">
-          <ResponsiveContainer width="100%" height={260}>
-            <AreaChart data={snapshot.queryTrend}>
-              <defs>
-                <linearGradient id="queriesGradient" x1="0" x2="0" y1="0" y2="1">
-                  <stop offset="0%" stopColor="#4f8cff" stopOpacity={0.42} />
-                  <stop offset="100%" stopColor="#4f8cff" stopOpacity={0.02} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid stroke="rgba(148, 163, 184, 0.14)" vertical={false} />
-              <XAxis dataKey="label" tick={{ fill: "#91a4c7", fontSize: 11 }} />
-              <YAxis tick={{ fill: "#91a4c7", fontSize: 11 }} allowDecimals={false} />
-              <Tooltip
-                contentStyle={{
-                  background: "rgba(8, 15, 28, 0.96)",
-                  border: "1px solid rgba(148, 163, 184, 0.16)",
-                  borderRadius: 16,
-                }}
-              />
-              <Area
-                type="monotone"
-                dataKey="value"
-                stroke="#4f8cff"
-                fill="url(#queriesGradient)"
-                strokeWidth={2}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </ChartCard>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+          gap: 16,
+        }}
+      >
+        <RankedList
+          title="Top topics"
+          subtitle="What employees search for most."
+          items={snapshot.topTopics}
+          valueSuffix="searches"
+        />
 
-        <ChartCard title="Top topics" subtitle="What employees search for most">
-          <div className="rankList">
-            {snapshot.topTopics.map((topic) => (
-              <div key={topic.topic} className="rankItem">
-                <strong>{topic.topic}</strong>
-                <span>{topic.value} searches</span>
-              </div>
-            ))}
-          </div>
-        </ChartCard>
-
-        <ChartCard title="Top queries" subtitle="Most recent question prompts">
-          <div className="rankList">
-            {snapshot.topQueries.map((query) => (
-              <div key={query.id} className="rankItem">
-                <strong>{query.content}</strong>
-                <span>{query.userKey}</span>
-              </div>
-            ))}
-          </div>
-        </ChartCard>
+        <RankedList
+          title="Recent activity"
+          subtitle="Most active people and request/query volume."
+          items={snapshot.userActivity}
+          valueSuffix="interactions"
+        />
       </div>
     </div>
   );

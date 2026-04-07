@@ -1,7 +1,19 @@
 html {
   scroll-behavior: smooth;
+  height: auto;
+  min-height: 100%;
+  overflow-y: auto;
 }
 
 body {
   margin: 0;
+  height: auto;
+  min-height: 100vh;
+  overflow-y: auto;
+}
+
+#root {
+  height: auto;
+  min-height: 100%;
+  overflow-y: auto;
 }

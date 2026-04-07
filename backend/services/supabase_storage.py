@@ -1,9 +1,16 @@
 import logging
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
 
-from backend.config import MAX_PDF_SIZE_BYTES, SUPABASE_BUCKET, SUPABASE_KEY, SUPABASE_URL
+from backend.config import (
+    MAX_PDF_SIZE_BYTES,
+    SUPABASE_BUCKET,
+    SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_URL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +22,9 @@ except Exception:  # pragma: no cover - fallback path when dependency is absent
 
 class SupabaseStorageError(Exception):
     """Raised when the Supabase storage flow cannot complete."""
+
+
+SIGNED_URL_TTL_SECONDS = 600
 
 
 def _validate_pdf_filename(file_name: str) -> str:
@@ -42,14 +52,189 @@ def _build_storage_name(file_name: str) -> str:
     return f"{timestamp}_{stem}.pdf"
 
 
+def _normalize_public_url(public_url) -> str:
+    if isinstance(public_url, str):
+        return public_url.strip()
+
+    if isinstance(public_url, dict):
+        data = public_url.get("data")
+        if isinstance(data, dict):
+            resolved = data.get("publicUrl") or data.get("publicURL")
+            if resolved:
+                return str(resolved).strip()
+
+        resolved = public_url.get("publicUrl") or public_url.get("publicURL") or public_url.get("signedURL")
+        if resolved:
+            return str(resolved).strip()
+
+    resolved = getattr(public_url, "publicUrl", None) or getattr(public_url, "publicURL", None)
+    return str(resolved).strip() if resolved else ""
+
+
+def _normalize_signed_url(signed_url) -> str:
+    if isinstance(signed_url, str):
+        return signed_url.strip()
+
+    if isinstance(signed_url, dict):
+        data = signed_url.get("data")
+        if isinstance(data, dict):
+            resolved = (
+                data.get("signedURL")
+                or data.get("signedUrl")
+                or data.get("signed_url")
+                or data.get("signedPath")
+            )
+            if resolved:
+                return str(resolved).strip()
+
+        resolved = (
+            signed_url.get("signedURL")
+            or signed_url.get("signedUrl")
+            or signed_url.get("signed_url")
+            or signed_url.get("signedPath")
+        )
+        if resolved:
+            return str(resolved).strip()
+
+    return ""
+
+
+def _is_valid_http_url(value: str) -> bool:
+    parsed = urlparse((value or "").strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _is_supabase_storage_url(value: str) -> bool:
+    parsed = urlparse((value or "").strip())
+    base_host = urlparse((SUPABASE_URL or "").strip()).netloc
+    return bool(parsed.netloc and base_host and parsed.netloc == base_host and "/storage/v1/object/" in parsed.path)
+
+
+def _fallback_public_url(file_name: str) -> str:
+    base_url = (SUPABASE_URL or "").rstrip("/")
+    encoded_name = quote(file_name, safe="/._-")
+    return f"{base_url}/storage/v1/object/public/{SUPABASE_BUCKET}/{encoded_name}"
+
+
+def _authenticated_object_url(file_name: str) -> str:
+    base_url = (SUPABASE_URL or "").rstrip("/")
+    encoded_name = quote(file_name, safe="/._-")
+    return f"{base_url}/storage/v1/object/authenticated/{SUPABASE_BUCKET}/{encoded_name}"
+
+
+def get_storage_auth_headers() -> dict[str, str]:
+    return {
+        "apikey": SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+    }
+
+
+def _extract_storage_object_path(url_or_path: str) -> str:
+    raw_value = str(url_or_path or "").strip()
+
+    if not raw_value:
+        return ""
+
+    parsed = urlparse(raw_value)
+
+    if parsed.scheme not in {"http", "https"}:
+        return raw_value
+
+    path_parts = [part for part in parsed.path.split("/") if part]
+    markers = {"public", "authenticated", "sign"}
+
+    for index, part in enumerate(path_parts):
+        if part in markers and len(path_parts) > index + 1 and path_parts[index + 1] == SUPABASE_BUCKET:
+            return unquote("/".join(path_parts[index + 2:]))
+
+    return ""
+
+
+def _resolve_public_url(client, file_name: str) -> str:
+    raw_public_url = client.storage.from_(SUPABASE_BUCKET).get_public_url(file_name)
+    public_url = _normalize_public_url(raw_public_url)
+
+    if not public_url:
+        logger.warning("Supabase get_public_url returned an empty value for %s", file_name)
+        public_url = _fallback_public_url(file_name)
+
+    if not _is_valid_http_url(public_url):
+        logger.warning("Supabase returned an invalid public URL for %s: %s", file_name, public_url)
+        public_url = _fallback_public_url(file_name)
+
+    return public_url
+
+
+def _resolve_signed_url(client, file_name: str) -> str:
+    try:
+        raw_signed_url = client.storage.from_(SUPABASE_BUCKET).create_signed_url(
+            file_name,
+            SIGNED_URL_TTL_SECONDS,
+        )
+    except Exception:
+        logger.warning("Supabase signed URL generation failed for %s", file_name, exc_info=True)
+        return ""
+
+    signed_url = _normalize_signed_url(raw_signed_url)
+
+    if not signed_url:
+        return ""
+
+    if signed_url.startswith("/"):
+        return f"{SUPABASE_URL.rstrip('/')}{signed_url}"
+
+    return signed_url if _is_valid_http_url(signed_url) else ""
+
+
+@lru_cache(maxsize=1)
 def _get_client():
     if create_client is None:
         raise SupabaseStorageError("Supabase client library is not installed.")
 
-    if not SUPABASE_URL or not SUPABASE_KEY or not SUPABASE_BUCKET:
+    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY or not SUPABASE_BUCKET:
         raise SupabaseStorageError("Supabase storage is not configured.")
 
-    return create_client(SUPABASE_URL, SUPABASE_KEY)
+    try:
+        return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    except Exception as exc:
+        logger.exception("Supabase client initialization failed.")
+        raise SupabaseStorageError("Supabase client initialization failed.") from exc
+
+
+def resolve_storage_download_target(url_or_path: str, file_name: str = "") -> dict[str, object]:
+    source_url = str(url_or_path or "").strip()
+
+    if not _is_supabase_storage_url(source_url):
+        return {
+            "storage_path": "",
+            "headers": {},
+            "urls": [source_url] if _is_valid_http_url(source_url) else [],
+        }
+
+    storage_path = _extract_storage_object_path(source_url) or _validate_pdf_filename(file_name or url_or_path)
+    client = _get_client()
+    signed_url = _resolve_signed_url(client, storage_path)
+    authenticated_url = _authenticated_object_url(storage_path)
+    public_url = _resolve_public_url(client, storage_path)
+
+    urls = []
+    seen = set()
+
+    for candidate in [signed_url, source_url, authenticated_url, public_url]:
+        normalized_candidate = str(candidate or "").strip()
+
+        if not normalized_candidate or normalized_candidate in seen:
+            continue
+
+        if _is_valid_http_url(normalized_candidate):
+            urls.append(normalized_candidate)
+            seen.add(normalized_candidate)
+
+    return {
+        "storage_path": storage_path,
+        "headers": get_storage_auth_headers(),
+        "urls": urls,
+    }
 
 
 def _upload_response_is_valid(upload_response, expected_name: str) -> bool:
@@ -105,13 +290,13 @@ def upload_pdf(file_bytes: bytes, file_name: str):
         )
         if not _upload_response_is_valid(upload_response, storage_name):
             raise SupabaseStorageError("Supabase upload response did not confirm the stored file.")
-        public_url = client.storage.from_(SUPABASE_BUCKET).get_public_url(storage_name)
+        public_url = _resolve_public_url(client, storage_name) or _authenticated_object_url(storage_name)
     except Exception as exc:
         logger.exception("Supabase upload failed for %s", original_name)
         raise SupabaseStorageError("Supabase upload failed.") from exc
 
     if not public_url:
-        raise SupabaseStorageError("Supabase did not return a public URL.")
+        raise SupabaseStorageError("Supabase did not return a storage URL.")
 
     return {
         "original_filename": original_name,
@@ -126,6 +311,11 @@ def delete_pdf(file_name: str):
 
     try:
         client.storage.from_(SUPABASE_BUCKET).remove([target_name])
+        logger.info(
+            "DOCUMENT_DELETED | storage_backend=supabase filename=%s bucket=%s",
+            target_name,
+            SUPABASE_BUCKET,
+        )
     except Exception as exc:
         logger.exception("Supabase delete failed for %s", target_name)
         raise SupabaseStorageError("Supabase delete failed.") from exc

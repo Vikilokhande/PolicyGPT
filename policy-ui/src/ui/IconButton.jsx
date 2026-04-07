@@ -106,6 +106,36 @@ const ICONS = {
       strokeLinejoin="round"
     />
   ),
+  refresh: (
+    <path
+      d="M20 6v5h-5M4 18v-5h5m10.5-1A7 7 0 0 0 8 6.5M4.5 12A7 7 0 0 0 16 17.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  ),
+  spinner: (
+    <>
+      <circle
+        cx="12"
+        cy="12"
+        r="8"
+        fill="none"
+        stroke="currentColor"
+        strokeOpacity="0.25"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M12 4a8 8 0 0 1 8 8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </>
+  ),
   copy: (
     <path
       d="M9 9h9v10H9zM6 15H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v1"
@@ -138,9 +168,13 @@ const ICONS = {
   ),
 };
 
-function Icon({ icon }) {
+function Icon({ icon, className = "" }) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className="iconGlyph">
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className={["iconGlyph", className].filter(Boolean).join(" ")}
+    >
       {ICONS[icon] || ICONS.chat}
     </svg>
   );
@@ -153,9 +187,11 @@ export default function IconButton({
   active = false,
   compact = false,
   quiet = false,
+  iconOnly = false,
   onClick,
   disabled = false,
   className = "",
+  iconClassName = "",
   type = "button",
 }) {
   return (
@@ -166,6 +202,7 @@ export default function IconButton({
         active ? "iconButtonActive" : "",
         compact ? "iconButtonCompact" : "",
         quiet ? "iconButtonQuiet" : "",
+        iconOnly ? "iconButtonIconOnly" : "",
         className,
       ]
         .filter(Boolean)
@@ -175,8 +212,8 @@ export default function IconButton({
       title={title || label}
       aria-label={label}
     >
-      <Icon icon={icon} />
-      {label ? <span className="iconButtonLabel">{label}</span> : null}
+      <Icon icon={icon} className={iconClassName} />
+      {label && !iconOnly ? <span className="iconButtonLabel">{label}</span> : null}
     </button>
   );
 }

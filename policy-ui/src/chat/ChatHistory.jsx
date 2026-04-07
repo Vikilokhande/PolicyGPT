@@ -22,16 +22,12 @@ function getGroupLabel(timestamp) {
     return "Yesterday";
   }
 
-  if (diffDays <= 7) {
-    return "Last week";
-  }
-
   return "Older";
 }
 
 function groupSessions(sessions) {
   return sessions.reduce((groups, session) => {
-    const label = getGroupLabel(session.updatedAt);
+    const label = getGroupLabel(session.updatedAt || session.last_updated);
 
     if (!groups[label]) {
       groups[label] = [];
@@ -40,23 +36,6 @@ function groupSessions(sessions) {
     groups[label].push(session);
     return groups;
   }, {});
-}
-
-function formatSessionTime(timestamp) {
-  if (!timestamp) {
-    return "";
-  }
-
-  const value = new Date(timestamp);
-  const now = new Date();
-  const sameDay = value.toDateString() === now.toDateString();
-
-  return value.toLocaleString([], {
-    month: sameDay ? undefined : "short",
-    day: sameDay ? undefined : "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 export default function ChatHistory({
@@ -71,13 +50,42 @@ export default function ChatHistory({
 }) {
   const [editingId, setEditingId] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
+  const [hoveredId, setHoveredId] = useState("");
+  const [pendingRenameId, setPendingRenameId] = useState("");
+  const [pendingDeleteId, setPendingDeleteId] = useState("");
+  const safeSessions = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
 
   const visibleSessions = useMemo(
-    () => searchSessions(sessions, searchTerm),
-    [searchTerm, sessions]
+    () => searchSessions(safeSessions, searchTerm),
+    [safeSessions, searchTerm]
   );
 
   const groupedSessions = useMemo(() => groupSessions(visibleSessions), [visibleSessions]);
+
+  async function commitRename(sessionId) {
+    if (!draftTitle.trim() || pendingRenameId === sessionId) {
+      setEditingId("");
+      return;
+    }
+
+    setPendingRenameId(sessionId);
+    const result = await onRenameSession?.(sessionId, draftTitle);
+    setPendingRenameId("");
+
+    if (result !== false) {
+      setEditingId("");
+    }
+  }
+
+  async function handleDelete(sessionId) {
+    if (pendingDeleteId === sessionId) {
+      return;
+    }
+
+    setPendingDeleteId(sessionId);
+    await onDeleteSession?.(sessionId);
+    setPendingDeleteId("");
+  }
 
   if (collapsed) {
     return (
@@ -100,11 +108,20 @@ export default function ChatHistory({
 
   return (
     <div className="sidebarHistory">
-      <div className="sidebarSearch">
+      <div
+        className="sidebarSearch"
+        style={{
+          position: "sticky",
+          top: 0,
+          zIndex: 1,
+          paddingBottom: 8,
+          background: "linear-gradient(180deg, rgba(12, 18, 30, 0.98), rgba(12, 18, 30, 0.94))",
+        }}
+      >
         <input
           value={searchTerm}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder="Search chats"
+          placeholder="Search conversations..."
         />
       </div>
 
@@ -123,32 +140,56 @@ export default function ChatHistory({
               {items.map((session) => {
                 const active = session.id === activeSessionId;
                 const editing = session.id === editingId;
+                const renaming = session.id === pendingRenameId;
+                const deleting = session.id === pendingDeleteId;
+                const sessionBusy = renaming || deleting;
 
                 return (
                   <div
                     key={session.id}
                     className={`historyItem ${active ? "historyItemActive" : ""}`}
+                    onMouseEnter={() => setHoveredId(session.id)}
+                    onMouseLeave={() => setHoveredId((current) => (current === session.id ? "" : current))}
+                    style={{
+                      width: "100%",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      gap: 10,
+                      background: active
+                        ? "rgba(255,255,255,.06)"
+                        : hoveredId === session.id
+                          ? "rgba(255,255,255,.04)"
+                          : "rgba(148, 163, 184, 0.04)",
+                    }}
                   >
                     <button
                       type="button"
                       className="historyItemButton"
                       onClick={() => onSelectSession(session.id)}
+                      disabled={deleting}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        gap: 4,
+                      }}
                     >
                       {editing ? (
                         <input
                           className="historyRenameInput"
                           autoFocus
                           value={draftTitle}
+                          disabled={renaming}
                           onChange={(event) => setDraftTitle(event.target.value)}
                           onClick={(event) => event.stopPropagation()}
-                          onBlur={() => {
-                            onRenameSession(session.id, draftTitle);
-                            setEditingId("");
-                          }}
+                          onBlur={() => void commitRename(session.id)}
                           onKeyDown={(event) => {
                             if (event.key === "Enter") {
-                              onRenameSession(session.id, draftTitle);
-                              setEditingId("");
+                              event.preventDefault();
+                              void commitRename(session.id);
                             }
 
                             if (event.key === "Escape") {
@@ -158,11 +199,42 @@ export default function ChatHistory({
                         />
                       ) : (
                         <>
-                          <div className="historyItemMeta">
-                            <strong>{getFirstQuestionPreview(session)}</strong>
-                            <time>{formatSessionTime(session.updatedAt || session.last_updated)}</time>
+                          <div
+                            className="historyItemMeta"
+                            style={{
+                              flex: 1,
+                              justifyContent: "flex-start",
+                              minWidth: 0,
+                              overflow: "hidden",
+                            }}
+                          >
+                            <strong
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                maxWidth: "70%",
+                                fontSize: 14,
+                                fontWeight: 500,
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {getFirstQuestionPreview(session)}
+                            </strong>
                           </div>
-                          <span>{getSessionPreview(session)}</span>
+                          <span
+                            style={{
+                              fontSize: 12,
+                              opacity: 0.6,
+                              whiteSpace: "nowrap",
+                              minWidth: 0,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {getSessionPreview(session)}
+                          </span>
                           {getSessionContextLabel(session) ? (
                             <small className="historyContextTag">{getSessionContextLabel(session)}</small>
                           ) : null}
@@ -171,23 +243,42 @@ export default function ChatHistory({
                     </button>
 
                     {!editing ? (
-                      <div className="historyItemActions">
+                      <div
+                        className="historyItemActions"
+                        style={{
+                          display: "flex",
+                          opacity: hoveredId === session.id || active || sessionBusy ? 1 : 0,
+                          transition: "opacity 0.15s ease",
+                          gap: 6,
+                          flexShrink: 0,
+                        }}
+                      >
                         <IconButton
-                          icon="edit"
+                          icon={renaming ? "spinner" : "edit"}
+                          iconClassName={renaming ? "spin" : ""}
                           label="Rename chat"
+                          title="Rename chat"
+                          iconOnly
                           compact
                           quiet
+                          disabled={sessionBusy}
                           onClick={() => {
                             setEditingId(session.id);
                             setDraftTitle(session.title);
                           }}
+                          className="historyActionButton"
                         />
                         <IconButton
-                          icon="delete"
+                          icon={deleting ? "spinner" : "delete"}
+                          iconClassName={deleting ? "spin" : ""}
                           label="Delete chat"
+                          title="Delete chat"
+                          iconOnly
                           compact
                           quiet
-                          onClick={() => onDeleteSession(session.id)}
+                          disabled={sessionBusy}
+                          onClick={() => void handleDelete(session.id)}
+                          className="historyActionButton"
                         />
                       </div>
                     ) : null}

@@ -7,6 +7,7 @@ from backend.db import SessionLocal
 from backend.models import Document
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
 
 
 def _utcnow():
@@ -162,6 +163,99 @@ def upsert_document(
             session.close()
 
 
+def update_document_record(
+    document_id: int | str,
+    *,
+    filename=_UNSET,
+    original_filename=_UNSET,
+    url=_UNSET,
+    storage_backend=_UNSET,
+    local_source_path=_UNSET,
+    embedding_status=_UNSET,
+    uploaded_by=_UNSET,
+    document_type=_UNSET,
+    file_size=_UNSET,
+    chunk_count=_UNSET,
+    embedding_model=_UNSET,
+    vector_collection=_UNSET,
+    db: Session | None = None,
+):
+    owns_session = db is None
+    session = db or SessionLocal()
+
+    try:
+        document = get_document_by_id(document_id, db=session)
+
+        if document is None:
+            return None
+
+        if filename is not _UNSET:
+            document.filename = filename
+        if original_filename is not _UNSET:
+            document.original_filename = original_filename
+        if url is not _UNSET:
+            document.url = url or ""
+        if storage_backend is not _UNSET:
+            document.storage_backend = storage_backend
+        if local_source_path is not _UNSET:
+            document.local_source_path = local_source_path
+        if embedding_status is not _UNSET:
+            document.embedding_status = embedding_status
+            document.last_processed = _utcnow()
+        if uploaded_by is not _UNSET:
+            document.uploaded_by = uploaded_by
+        if document_type is not _UNSET:
+            document.document_type = document_type
+        if file_size is not _UNSET:
+            document.file_size = file_size
+        if chunk_count is not _UNSET:
+            document.chunk_count = chunk_count
+        if embedding_model is not _UNSET:
+            document.embedding_model = embedding_model
+        if vector_collection is not _UNSET:
+            document.vector_collection = vector_collection
+
+        if owns_session:
+            session.commit()
+            session.refresh(document)
+
+        return document
+    except Exception:
+        if owns_session:
+            session.rollback()
+        logger.exception("Could not update document metadata for %s", document_id)
+        raise
+    finally:
+        if owns_session:
+            session.close()
+
+
+def delete_document_record(document_id: int | str, db: Session | None = None):
+    owns_session = db is None
+    session = db or SessionLocal()
+
+    try:
+        document = get_document_by_id(document_id, db=session)
+
+        if document is None:
+            return None
+
+        session.delete(document)
+
+        if owns_session:
+            session.commit()
+
+        return document
+    except Exception:
+        if owns_session:
+            session.rollback()
+        logger.exception("Could not delete document %s", document_id)
+        raise
+    finally:
+        if owns_session:
+            session.close()
+
+
 def list_documents_for_processing(
     *,
     statuses: list[str] | None = None,
@@ -175,6 +269,8 @@ def list_documents_for_processing(
 
         if statuses:
             query = query.filter(Document.embedding_status.in_(statuses))
+        else:
+            query = query.filter(Document.embedding_status != "failed")
 
         return query.order_by(Document.upload_date.asc(), Document.id.asc()).all()
     finally:
@@ -270,7 +366,7 @@ def has_pending_documents():
     with SessionLocal() as session:
         return (
             session.query(Document)
-            .filter(Document.embedding_status != "completed")
+            .filter(Document.embedding_status.in_(("pending", "processing")))
             .first()
             is not None
         )

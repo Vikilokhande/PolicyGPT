@@ -39,6 +39,10 @@ class ChatHistory(Base):
 
     user_id=Column(Integer,ForeignKey("users.id"),nullable=False,index=True)
 
+    conversation_id=Column(String(120),nullable=True,index=True)
+
+    conversation_title=Column(String(255),nullable=True)
+
     question=Column(Text,nullable=False)
 
     answer=Column(Text,nullable=False)

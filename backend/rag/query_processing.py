@@ -1,0 +1,148 @@
+import re
+from functools import lru_cache
+
+from . import config
+from .normalization import cached_normalize_text, normalize_text
+
+
+def extract_terms(value: str):
+    short_allowlist = {"hr", "it"}
+    return [
+        term
+        for term in normalize_text(value).split()
+        if len(term) > 2 or term in short_allowlist
+    ]
+
+
+def significant_terms(value: str):
+    return [term for term in extract_terms(value) if term not in config.QUERY_STOPWORDS]
+
+
+def expand_query_terms(query_terms):
+    expanded_terms = []
+    seen_terms = set()
+    required_policy_domains = set()
+
+    for term in query_terms:
+        if term not in seen_terms:
+            expanded_terms.append(term)
+            seen_terms.add(term)
+
+        expansions = config.QUERY_EXPANSION_MAP.get(term, ())
+        for expanded_term in expansions:
+            if expanded_term not in seen_terms:
+                expanded_terms.append(expanded_term)
+                seen_terms.add(expanded_term)
+
+        for domain, domain_terms in config.POLICY_DOMAIN_TERMS.items():
+            if term in domain_terms or any(expanded_term in domain_terms for expanded_term in expansions):
+                required_policy_domains.add(domain)
+
+    return tuple(expanded_terms), tuple(sorted(required_policy_domains))
+
+
+def _flexible_phrase_match(terms, normalized_text: str, *, gap_limit: int = 2) -> bool:
+    if len(terms) < 2 or not normalized_text:
+        return False
+
+    pattern = rf"\b{re.escape(terms[0])}\b"
+
+    for term in terms[1:]:
+        pattern += rf"(?:\s+\w+){{0,{gap_limit}}}\s+\b{re.escape(term)}\b"
+
+    return re.search(pattern, normalized_text) is not None
+
+
+def phrase_match_size(query_terms, normalized_text: str, *, gap_limit: int = 2) -> int:
+    if len(query_terms) < 2 or not normalized_text:
+        return 0
+
+    max_size = min(4, len(query_terms))
+
+    for size in range(max_size, 1, -1):
+        for start in range(0, len(query_terms) - size + 1):
+            if _flexible_phrase_match(query_terms[start:start + size], normalized_text, gap_limit=gap_limit):
+                return size
+
+    return 0
+
+
+@lru_cache(maxsize=256)
+def build_query_profile(question: str):
+    normalized_question = cached_normalize_text(question)
+    original_query_terms = tuple(dict.fromkeys(extract_terms(question)))
+    phrase_terms = tuple(
+        term for term in original_query_terms if len(term) > 1 and term not in config.FOCUS_PHRASE_STOPWORDS
+    )
+    query_terms, required_policy_domains = expand_query_terms(original_query_terms)
+    ranked_terms = tuple(term for term in query_terms if term not in config.QUERY_STOPWORDS)
+    query_term_set = frozenset(query_terms)
+    ranked_term_set = frozenset(ranked_terms)
+    anchor_terms = tuple(term for term in ranked_terms if term not in config.GENERIC_RELEVANCE_TERMS)
+    original_focus_terms = tuple(
+        term
+        for term in original_query_terms
+        if len(term) > 2 and term not in config.QUERY_STOPWORDS and term not in config.GENERIC_RELEVANCE_TERMS
+    )
+    priority_terms = tuple(term for term in query_terms if term in config.POLICY_PRIORITY_TERMS)
+    priority_phrases = tuple(
+        phrase
+        for phrase in config.POLICY_PRIORITY_PHRASES
+        if phrase in normalized_question
+    )
+    document_priority_terms = tuple(
+        term
+        for term in original_query_terms
+        if term in config.DOCUMENT_PRIORITY_HINTS
+    )
+    asks_numeric_answer = bool(
+        re.search(r"\b(how many|number|days|count)\b", normalized_question)
+    )
+    focus_phrases = tuple(
+        dict.fromkeys(
+            " ".join(phrase_terms[index:index + 2])
+            for index in range(max(0, len(phrase_terms) - 1))
+            if len(phrase_terms[index:index + 2]) == 2
+            and not any(term in config.FOCUS_PHRASE_GENERIC_TERMS for term in phrase_terms[index:index + 2])
+        )
+    )
+    specific_focus_terms = tuple(
+        term
+        for term in phrase_terms
+        if term
+        not in {
+            "day",
+            "days",
+            "leave",
+            "policy",
+            "rule",
+            "rules",
+        }
+    )
+    return {
+        "normalized_question": normalized_question,
+        "original_query_terms": original_query_terms,
+        "query_terms": query_terms,
+        "query_term_set": query_term_set,
+        "ranked_terms": ranked_terms,
+        "ranked_term_set": ranked_term_set,
+        "anchor_terms": anchor_terms,
+        "anchor_term_set": frozenset(anchor_terms),
+        "original_focus_terms": original_focus_terms,
+        "original_focus_term_set": frozenset(original_focus_terms),
+        "priority_terms": priority_terms,
+        "priority_phrases": priority_phrases,
+        "focus_phrases": focus_phrases,
+        "specific_focus_terms": specific_focus_terms,
+        "specific_focus_term_set": frozenset(specific_focus_terms),
+        "document_priority_terms": document_priority_terms,
+        "required_policy_domains": required_policy_domains,
+        "prefer_company_policy": bool(required_policy_domains or priority_terms or priority_phrases),
+        "asks_numeric_answer": asks_numeric_answer,
+        "vector_query": (
+            question
+            if not query_terms or not any(term not in original_query_terms for term in query_terms)
+            else f"{question}\nRelevant policy terms: {' '.join(term for term in query_terms if term not in original_query_terms)}"
+        ).strip(),
+        "is_policy_query": bool(priority_terms or priority_phrases or required_policy_domains),
+    }
