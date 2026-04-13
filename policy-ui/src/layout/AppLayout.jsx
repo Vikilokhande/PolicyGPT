@@ -19,7 +19,6 @@ import {
   askPolicyQuestion,
   getChatHistory,
   getPolicyErrorMessage,
-  getPolicySources,
 } from "../services/policyService";
 import { createRequest, loadRequests, saveRequests } from "../services/portalService";
 import {
@@ -359,32 +358,12 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
         }
       );
 
-      try {
-        const metadata = await getPolicySources(payload);
-
-        setChatState((current) =>
-          updateMessage(current, sessionId, assistantMessage.id, (message) => ({
-            sources: metadata.sources?.length ? metadata.sources : message.sources,
-            documentName: metadata.documentName || message.documentName,
-            documentId: metadata.documentId || message.documentId,
-            pageNumber: metadata.pageNumber || message.pageNumber,
-            sourceLink: metadata.sourceLink || message.sourceLink,
-            highlightedPdfPath:
-              metadata.highlightedPdfPath || message.highlightedPdfPath,
-            highlightBoxes:
-              metadata.highlightBoxes?.length ? metadata.highlightBoxes : message.highlightBoxes,
-            status: "complete",
-          }))
-        );
-      } catch (error) {
-        pushToast({
-          type: "error",
-          message: getPolicyErrorMessage(
-            error,
-            "The answer loaded, but source details could not be refreshed."
-          ),
-        });
-      }
+      setChatState((current) =>
+        updateMessage(current, sessionId, assistantMessage.id, (message) => ({
+          ...message,
+          status: "complete",
+        }))
+      );
     } catch (error) {
       const message = getPolicyErrorMessage(
         error,

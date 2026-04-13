@@ -3,6 +3,7 @@ import re
 import time
 from functools import lru_cache
 from pathlib import Path
+from threading import RLock
 from urllib.parse import quote, unquote, urlparse
 
 from backend.config import (
@@ -25,6 +26,8 @@ class SupabaseStorageError(Exception):
 
 
 SIGNED_URL_TTL_SECONDS = 600
+_SUPABASE_FILE_LIST_LOCK = RLock()
+_SUPABASE_FILE_LIST_CACHE = {"loaded": False, "loaded_at": 0.0, "value": tuple()}
 
 
 def _validate_pdf_filename(file_name: str) -> str:
@@ -186,6 +189,83 @@ def _resolve_signed_url(client, file_name: str) -> str:
     return signed_url if _is_valid_http_url(signed_url) else ""
 
 
+def _normalize_storage_list(items) -> tuple:
+    return tuple(items or ())
+
+
+def _set_cached_pdf_list(items) -> list:
+    normalized_items = _normalize_storage_list(items)
+    with _SUPABASE_FILE_LIST_LOCK:
+        _SUPABASE_FILE_LIST_CACHE["loaded"] = True
+        _SUPABASE_FILE_LIST_CACHE["loaded_at"] = time.time()
+        _SUPABASE_FILE_LIST_CACHE["value"] = normalized_items
+    return list(normalized_items)
+
+
+def get_cached_pdf_list() -> list:
+    with _SUPABASE_FILE_LIST_LOCK:
+        if not _SUPABASE_FILE_LIST_CACHE["loaded"]:
+            return []
+        return list(_SUPABASE_FILE_LIST_CACHE["value"])
+
+
+def has_cached_pdf_list() -> bool:
+    with _SUPABASE_FILE_LIST_LOCK:
+        return bool(_SUPABASE_FILE_LIST_CACHE["loaded"])
+
+
+def refresh_pdf_list_cache() -> list:
+    client = _get_client()
+
+    try:
+        items = client.storage.from_(SUPABASE_BUCKET).list()
+    except Exception as exc:
+        logger.exception("Could not list Supabase PDFs.")
+        raise SupabaseStorageError("Supabase list failed.") from exc
+
+    return _set_cached_pdf_list(items)
+
+
+def _update_cached_pdf_item(file_name: str, *, present: bool):
+    normalized_name = str(file_name or "").strip()
+    if not normalized_name:
+        return
+
+    with _SUPABASE_FILE_LIST_LOCK:
+        if not _SUPABASE_FILE_LIST_CACHE["loaded"]:
+            return
+
+        current_items = list(_SUPABASE_FILE_LIST_CACHE["value"])
+        filtered_items = []
+        found = False
+
+        for item in current_items:
+            item_name = ""
+            if isinstance(item, dict):
+                item_name = str(
+                    item.get("name")
+                    or item.get("filename")
+                    or item.get("path")
+                    or item.get("Key")
+                    or ""
+                ).strip()
+            else:
+                item_name = str(getattr(item, "name", None) or item or "").strip()
+
+            if Path(item_name).name == normalized_name:
+                found = True
+                if not present:
+                    continue
+
+            filtered_items.append(item)
+
+        if present and not found:
+            filtered_items.append({"name": normalized_name})
+
+        _SUPABASE_FILE_LIST_CACHE["loaded_at"] = time.time()
+        _SUPABASE_FILE_LIST_CACHE["value"] = tuple(filtered_items)
+
+
 @lru_cache(maxsize=1)
 def _get_client():
     if create_client is None:
@@ -298,6 +378,8 @@ def upload_pdf(file_bytes: bytes, file_name: str):
     if not public_url:
         raise SupabaseStorageError("Supabase did not return a storage URL.")
 
+    _update_cached_pdf_item(storage_name, present=True)
+
     return {
         "original_filename": original_name,
         "filename": storage_name,
@@ -311,6 +393,7 @@ def delete_pdf(file_name: str):
 
     try:
         client.storage.from_(SUPABASE_BUCKET).remove([target_name])
+        _update_cached_pdf_item(target_name, present=False)
         logger.info(
             "DOCUMENT_DELETED | storage_backend=supabase filename=%s bucket=%s",
             target_name,
@@ -321,13 +404,11 @@ def delete_pdf(file_name: str):
         raise SupabaseStorageError("Supabase delete failed.") from exc
 
 
-def list_pdfs():
-    client = _get_client()
+def list_pdfs(*, force_refresh: bool = False):
+    if force_refresh:
+        return refresh_pdf_list_cache()
 
-    try:
-        items = client.storage.from_(SUPABASE_BUCKET).list()
-    except Exception as exc:
-        logger.exception("Could not list Supabase PDFs.")
-        raise SupabaseStorageError("Supabase list failed.") from exc
+    if has_cached_pdf_list():
+        return get_cached_pdf_list()
 
-    return items or []
+    return refresh_pdf_list_cache()

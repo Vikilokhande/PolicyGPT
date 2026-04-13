@@ -7,6 +7,8 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
 
+from backend.services.document_status import DOCUMENT_STATUS_INDEXING
+
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
@@ -230,9 +232,28 @@ def ensure_policy_documents_schema():
         if "embedding_status" not in current_columns:
             connection.execute(
                 text(
-                    "ALTER TABLE policy_documents ADD COLUMN embedding_status VARCHAR(50) NOT NULL DEFAULT 'pending'"
+                    f"ALTER TABLE policy_documents ADD COLUMN embedding_status VARCHAR(50) NOT NULL DEFAULT '{DOCUMENT_STATUS_INDEXING}'"
                 )
             )
+        else:
+            embedding_status_column = connection.execute(
+                text(
+                    "SELECT DATA_TYPE, COLUMN_TYPE "
+                    "FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_NAME = 'policy_documents' "
+                    "AND COLUMN_NAME = 'embedding_status'"
+                )
+            ).mappings().first()
+
+            if embedding_status_column and str(embedding_status_column.get("DATA_TYPE") or "").lower() == "enum":
+                connection.execute(
+                    text(
+                        "ALTER TABLE policy_documents "
+                        "MODIFY COLUMN embedding_status "
+                        "VARCHAR(50) NOT NULL DEFAULT 'INDEXING'"
+                    )
+                )
 
         if "chunk_count" not in current_columns:
             connection.execute(
@@ -264,7 +285,22 @@ def ensure_policy_documents_schema():
             connection.execute(
                 text(
                     "UPDATE policy_documents SET embedding_status = status "
-                    "WHERE embedding_status IS NULL OR embedding_status = '' OR embedding_status = 'pending'"
+                    "WHERE embedding_status IS NULL OR embedding_status = '' OR LOWER(embedding_status) = 'pending'"
+                )
+            )
+
+        if "embedding_status" in refreshed_columns:
+            connection.execute(
+                text(
+                    "UPDATE policy_documents "
+                    "SET embedding_status = CASE "
+                    "WHEN LOWER(COALESCE(embedding_status, '')) IN ('active', 'completed', 'embedded', 'ready') THEN 'ACTIVE' "
+                    "WHEN LOWER(COALESCE(embedding_status, '')) IN ('indexing', 'pending', 'processing') THEN 'INDEXING' "
+                    "WHEN LOWER(COALESCE(embedding_status, '')) = 'deleting' THEN 'DELETING' "
+                    "WHEN LOWER(COALESCE(embedding_status, '')) = 'deleted' THEN 'DELETED' "
+                    "WHEN LOWER(COALESCE(embedding_status, '')) = 'failed' THEN 'FAILED' "
+                    "WHEN COALESCE(chunk_count, 0) > 0 THEN 'ACTIVE' "
+                    "ELSE 'INDEXING' END"
                 )
             )
 

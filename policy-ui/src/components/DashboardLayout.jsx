@@ -19,7 +19,6 @@ import {
   askPolicyQuestion,
   getChatHistory,
   getPolicyErrorMessage,
-  getPolicySources,
 } from "../services/policyService";
 import Sidebar from "./Sidebar";
 import ChatWindow from "./ChatWindow";
@@ -158,38 +157,12 @@ export default function DashboardLayout({ title, subtitle }) {
         }
       );
 
-      try {
-        const metadata = await getPolicySources(question);
-
-        setChatState((current) =>
-          updateMessage(current, targetSessionId, assistantMessage.id, (message) => ({
-            sources: metadata.sources?.length ? metadata.sources : message.sources,
-            documentName: metadata.documentName || message.documentName,
-            pageNumber: metadata.pageNumber || message.pageNumber,
-            highlightedPdfPath:
-              metadata.highlightedPdfPath || message.highlightedPdfPath,
-            highlightBoxes:
-              metadata.highlightBoxes?.length
-                ? metadata.highlightBoxes
-                : message.highlightBoxes,
-            status: "complete",
-          }))
-        );
-      } catch (metadataError) {
-        setChatState((current) =>
-          updateMessage(current, targetSessionId, assistantMessage.id, () => ({
-            status: "complete",
-          }))
-        );
-
-        enqueueToast({
-          type: "error",
-          message: getPolicyErrorMessage(
-            metadataError,
-            "Answer returned, but source details could not be loaded."
-          ),
-        });
-      }
+      setChatState((current) =>
+        updateMessage(current, targetSessionId, assistantMessage.id, (message) => ({
+          ...message,
+          status: "complete",
+        }))
+      );
     } catch (error) {
       const message = getPolicyErrorMessage(
         error,

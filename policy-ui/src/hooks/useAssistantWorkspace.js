@@ -22,7 +22,6 @@ import {
   deleteChatConversation,
   getChatHistory,
   getPolicyErrorMessage,
-  getPolicySources,
   renameChatConversation,
 } from "../services/policyService";
 import {
@@ -40,6 +39,12 @@ const PROGRESS_PHASES = [
   { delay: 5000, phase: "analyzing", label: "Analyzing policies" },
   { delay: 10000, phase: "generating", label: "Generating answer" },
 ];
+const STREAM_STATUS_LABELS = {
+  searching: "Searching documents...",
+  understanding: "Understanding question...",
+  generating: "Generating answer...",
+  verifying: "Verifying sources...",
+};
 
 const INITIAL_ACTIVE_QUERY_STATE = {
   activeConversationId: null,
@@ -825,13 +830,43 @@ export default function useAssistantWorkspace({
         },
         (metadata) => {
           setChatMessagesState((current) =>
-            fromServiceState(
-              updateMessage(toServiceState(current), sessionId, assistantMessage.id, (message) => ({
+            fromServiceState((() => {
+              const serviceState = toServiceState(current);
+              const targetSessionId = serviceState.sessions.some(
+                (sessionItem) => sessionItem.id === requestConversationId
+              )
+                ? requestConversationId
+                : sessionId;
+
+              return updateMessage(serviceState, targetSessionId, assistantMessage.id, (message) => ({
                 ...message,
                 ...metadata,
-              }))
-            )
+                status: message.status,
+              }));
+            })())
           );
+        },
+        (event) => {
+          if (event?.type !== "status" || !STREAM_STATUS_LABELS[event.status]) {
+            return;
+          }
+
+          const nextLabel = STREAM_STATUS_LABELS[event.status];
+
+          setActiveQueryState((current) => (
+            current.isGenerating
+              ? {
+                  ...current,
+                  phase: event.status,
+                }
+              : current
+          ));
+
+          setWorkspaceUiState((current) => ({
+            ...current,
+            status: current.status === "ERROR" ? "ERROR" : "PROCESSING",
+            phaseLabel: nextLabel,
+          }));
         }
       );
 
@@ -861,27 +896,11 @@ export default function useAssistantWorkspace({
             updateMessage(toServiceState(current), resolvedSessionId, assistantMessage.id, () => ({
               content: fullAnswer,
               placeholderActive: false,
-              status: "streaming",
-            }))
-          )
-        );
-      }
-
-      try {
-        const metadata = await getPolicySources(payload, token);
-
-        setChatMessagesState((current) =>
-          fromServiceState(
-            updateMessage(toServiceState(current), resolvedSessionId, assistantMessage.id, (message) => ({
-              ...message,
-              ...metadata,
-              content: fullAnswer || message.content,
-              placeholderActive: false,
               status: "complete",
             }))
           )
         );
-      } catch (error) {
+      } else {
         setChatMessagesState((current) =>
           fromServiceState(
             updateMessage(toServiceState(current), resolvedSessionId, assistantMessage.id, (message) => ({
@@ -891,13 +910,6 @@ export default function useAssistantWorkspace({
               status: "complete",
             }))
           )
-        );
-        pushToast(
-          getPolicyErrorMessage(
-            error,
-            "The answer loaded, but source references could not be refreshed."
-          ),
-          "error"
         );
       }
 

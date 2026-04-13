@@ -1,4 +1,5 @@
 from .documents import (
+    delete_document_everywhere,
     delete_document_embeddings,
     delete_document_vectors,
     index_uploaded_document,
@@ -35,6 +36,7 @@ __all__ = [
     "RETRIEVAL_EMPTY_MESSAGE",
     "VECTOR_COLLECTION_NAME",
     "configure_rag_logging",
+    "delete_document_everywhere",
     "delete_document_embeddings",
     "delete_document_vectors",
     "document_details",

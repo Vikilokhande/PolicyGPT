@@ -1,0 +1,185 @@
+from fastapi import APIRouter, Depends, File, Form, UploadFile
+from sqlalchemy.orm import Session
+
+from backend.core import (
+    VECTOR_COLLECTION_NAME,
+    delete_document_everywhere,
+    get_policy_chunks,
+    log_event,
+    normalize_role,
+    serialize_document,
+    start_document_embedding_job,
+    start_document_reindex_job,
+)
+from backend.core.rag import bump_vector_cache_version
+from backend.db import get_db
+from backend.models import Document, User
+from backend.pdf_utils import store_uploaded_pdf
+from backend.services.document_loader import cleanup_file
+from backend.services.document_runtime_cache import refresh_document_runtime_cache
+from backend.services.document_service import update_document_record, update_embedding_result
+from backend.services.document_status import DOCUMENT_STATUS_DELETED, DOCUMENT_STATUS_INDEXING, public_document_status
+from backend.services.storage_adapter import delete_document_asset
+from backend.services.vector_context import register_document_context
+
+from .auth import get_current_user, resolve_portal_role
+from .common import (
+    DocumentActionPayload,
+    action_error,
+    action_payload,
+    authorized_document,
+    cleanup_failed_upload,
+    document_owner_id,
+    document_processing_role,
+)
+from .query_cache import cached_poll_response, invalidate_response_caches
+
+router = APIRouter(tags=["documents"])
+
+
+@router.get("/documents")
+def list_documents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user_role = normalize_role(current_user.role)
+
+    def build_documents_payload():
+        query = db.query(Document)
+        if user_role != "management":
+            query = query.filter((Document.document_type == "policy") | (Document.uploaded_by == current_user.id))
+        documents = query.order_by(Document.upload_date.desc(), Document.id.desc()).all()
+        return {"documents": [serialize_document(document) for document in documents]}
+
+    return cached_poll_response(endpoint="/documents", user_id=current_user.id, user_role=user_role, builder=build_documents_payload)
+
+
+@router.post("/documents/delete")
+def delete_document_action(data: DocumentActionPayload | None = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    resolved_document_id = data.resolved_document_id if data else None
+    if resolved_document_id is None:
+        return action_error(400, "Document ID is required.")
+    document, error = authorized_document(str(resolved_document_id), current_user, db)
+    if error:
+        return error
+
+    serialized = serialize_document(document)
+    try:
+        delete_document_everywhere(document.id)
+        invalidate_response_caches()
+        serialized["embedding_status"] = public_document_status(DOCUMENT_STATUS_DELETED)
+        serialized["chunk_count"] = 0
+        return action_payload(True, "Document deleted successfully.", document_id=str(document.id), document=serialized, warnings=[])
+    except Exception as exc:
+        db.rollback()
+        return action_error(500, f"Failed to delete document: {exc}")
+
+
+@router.post("/documents/reindex")
+def reindex_document_action(data: DocumentActionPayload | None = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    resolved_document_id = data.resolved_document_id if data else None
+    if resolved_document_id is None:
+        return action_error(400, "Document ID is required.")
+    document, error = authorized_document(str(resolved_document_id), current_user, db)
+    if error:
+        return error
+
+    try:
+        update_embedding_result(
+            document.filename,
+            embedding_status=DOCUMENT_STATUS_INDEXING,
+            chunk_count=0,
+            vector_collection=document.vector_collection or VECTOR_COLLECTION_NAME,
+            db=db,
+        )
+        db.commit()
+        refresh_document_runtime_cache()
+        db.refresh(document)
+        bump_vector_cache_version()
+        invalidate_response_caches()
+        start_document_reindex_job(document.id, user_id=current_user.id, force=True)
+        return action_payload(True, "Document reindex started successfully.", document=serialize_document(document))
+    except Exception as exc:
+        db.rollback()
+        return action_error(500, f"Failed to start document reindex: {exc}")
+
+
+@router.post("/documents/update")
+async def update_document_action(
+    document_id: str = Form(...),
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    document, error = authorized_document(document_id, current_user, db)
+    if error:
+        return error
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        return action_error(400, "Only PDF uploads are supported.")
+
+    file_bytes = await file.read()
+    previous_document_state = {
+        "filename": document.filename,
+        "local_source_path": document.local_source_path,
+        "storage_backend": document.storage_backend,
+    }
+
+    try:
+        stored_document = store_uploaded_pdf(file.filename, file_bytes)
+    except ValueError as exc:
+        return action_error(400, str(exc))
+    except Exception as exc:
+        return action_error(500, f"Failed to store replacement PDF: {exc}")
+
+    try:
+        update_document_record(
+            document.id,
+            filename=stored_document["stored_filename"],
+            original_filename=stored_document["original_filename"],
+            url=stored_document["public_url"],
+            storage_backend=stored_document["storage_backend"],
+            local_source_path=stored_document["local_path"],
+            embedding_status=DOCUMENT_STATUS_INDEXING,
+            file_size=len(file_bytes),
+            chunk_count=0,
+            vector_collection=document.vector_collection or VECTOR_COLLECTION_NAME,
+            db=db,
+        )
+        register_document_context(
+            document.id,
+            filename=stored_document["stored_filename"],
+            original_filename=stored_document["original_filename"],
+            document_scope=document.document_type,
+            user_id=document.uploaded_by if document.document_type != "policy" else None,
+        )
+        db.commit()
+        refresh_document_runtime_cache()
+        db.refresh(document)
+        bump_vector_cache_version()
+        invalidate_response_caches()
+    except Exception as exc:
+        db.rollback()
+        cleanup_failed_upload(stored_document)
+        return action_error(500, f"Failed to update document metadata: {exc}")
+
+    try:
+        if previous_document_state["local_source_path"] and previous_document_state["local_source_path"] != document.local_source_path:
+            cleanup_file(previous_document_state["local_source_path"])
+        if previous_document_state["filename"] and previous_document_state["filename"] != document.filename:
+            delete_document_asset(storage_backend=previous_document_state["storage_backend"] or "local", file_name=previous_document_state["filename"])
+    except Exception:
+        pass
+
+    get_policy_chunks.cache_clear()
+    start_document_embedding_job(
+        document.id,
+        document_owner_id(document, current_user.id),
+        document_processing_role(document),
+        stored_document,
+    )
+    log_event(
+        "document_update_requested",
+        user_id=current_user.id,
+        role=resolve_portal_role(current_user),
+        document_id=document.id,
+        filename=document.filename,
+        document_type=document.document_type,
+    )
+    return action_payload(True, "Document update started successfully.", document=serialize_document(document))

@@ -5,6 +5,16 @@ from sqlalchemy.orm import Session
 
 from backend.db import SessionLocal
 from backend.models import Document
+from backend.services.document_runtime_cache import (
+    invalidate_document_runtime_cache,
+    refresh_document_runtime_cache,
+)
+from backend.services.document_status import (
+    DOCUMENT_STATUS_ACTIVE,
+    DOCUMENT_STATUS_FAILED,
+    DOCUMENT_STATUS_INDEXING,
+    normalize_document_status,
+)
 
 logger = logging.getLogger(__name__)
 _UNSET = object()
@@ -100,7 +110,7 @@ def upsert_document(
     url: str | None,
     storage_backend: str,
     local_source_path: str | None = None,
-    embedding_status: str = "pending",
+    embedding_status: str = DOCUMENT_STATUS_INDEXING,
     uploaded_by: int | None = None,
     document_type: str = "policy",
     file_size: int = 0,
@@ -126,7 +136,7 @@ def upsert_document(
                 url=normalized_url,
                 storage_backend=storage_backend,
                 local_source_path=local_source_path,
-                embedding_status=embedding_status,
+                embedding_status=normalize_document_status(embedding_status),
                 uploaded_by=uploaded_by,
                 document_type=document_type,
                 file_size=file_size,
@@ -139,7 +149,7 @@ def upsert_document(
             document.url = normalized_url
             document.storage_backend = storage_backend
             document.local_source_path = local_source_path
-            document.embedding_status = embedding_status
+            document.embedding_status = normalize_document_status(embedding_status)
             document.uploaded_by = uploaded_by
             document.document_type = document_type
             document.file_size = file_size
@@ -151,6 +161,9 @@ def upsert_document(
         if owns_session:
             session.commit()
             session.refresh(document)
+            refresh_document_runtime_cache()
+        else:
+            invalidate_document_runtime_cache()
 
         return document
     except Exception:
@@ -200,7 +213,7 @@ def update_document_record(
         if local_source_path is not _UNSET:
             document.local_source_path = local_source_path
         if embedding_status is not _UNSET:
-            document.embedding_status = embedding_status
+            document.embedding_status = normalize_document_status(embedding_status)
             document.last_processed = _utcnow()
         if uploaded_by is not _UNSET:
             document.uploaded_by = uploaded_by
@@ -218,6 +231,9 @@ def update_document_record(
         if owns_session:
             session.commit()
             session.refresh(document)
+            refresh_document_runtime_cache()
+        else:
+            invalidate_document_runtime_cache()
 
         return document
     except Exception:
@@ -244,6 +260,9 @@ def delete_document_record(document_id: int | str, db: Session | None = None):
 
         if owns_session:
             session.commit()
+            refresh_document_runtime_cache()
+        else:
+            invalidate_document_runtime_cache()
 
         return document
     except Exception:
@@ -268,9 +287,13 @@ def list_documents_for_processing(
         query = session.query(Document)
 
         if statuses:
-            query = query.filter(Document.embedding_status.in_(statuses))
+            query = query.filter(
+                Document.embedding_status.in_(
+                    [normalize_document_status(status) for status in statuses]
+                )
+            )
         else:
-            query = query.filter(Document.embedding_status != "failed")
+            query = query.filter(Document.embedding_status == DOCUMENT_STATUS_ACTIVE)
 
         return query.order_by(Document.upload_date.asc(), Document.id.asc()).all()
     finally:
@@ -300,7 +323,7 @@ def update_embedding_result(
         if document is None:
             return None
 
-        document.embedding_status = embedding_status
+        document.embedding_status = normalize_document_status(embedding_status)
         document.last_processed = _utcnow()
 
         if chunk_count is not None:
@@ -315,6 +338,9 @@ def update_embedding_result(
         if owns_session:
             session.commit()
             session.refresh(document)
+            refresh_document_runtime_cache()
+        else:
+            invalidate_document_runtime_cache()
 
         return document
     except Exception:
@@ -346,16 +372,17 @@ def sync_embedding_results(chunk_counts: dict[str, int], failed_filenames: set[s
                 document.last_processed = now
 
                 if document.filename in failed_filenames:
-                    document.embedding_status = "failed"
+                    document.embedding_status = DOCUMENT_STATUS_FAILED
                     document.chunk_count = 0
                     continue
 
-                document.embedding_status = "completed"
+                document.embedding_status = DOCUMENT_STATUS_ACTIVE
                 document.chunk_count = chunk_counts.get(document.filename, 0)
                 if not document.vector_collection:
                     document.vector_collection = "docktalk_assistant"
 
             session.commit()
+            refresh_document_runtime_cache()
         except Exception:
             session.rollback()
             logger.exception("Could not sync embedding metadata.")
@@ -366,7 +393,7 @@ def has_pending_documents():
     with SessionLocal() as session:
         return (
             session.query(Document)
-            .filter(Document.embedding_status.in_(("pending", "processing")))
+            .filter(Document.embedding_status == DOCUMENT_STATUS_INDEXING)
             .first()
             is not None
         )

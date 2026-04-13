@@ -25,6 +25,20 @@ def document_priority_boost(profile, document, source_text: str, page_text: str)
     return 0
 
 
+def reference_page_penalty(document) -> int:
+    raw_text = str(getattr(document, "page_content", "") or "")
+    normalized_raw = raw_text.lower()
+    dot_leader_count = raw_text.count("...")
+
+    if dot_leader_count >= 3:
+        return 140
+    if "table of contents" in normalized_raw or "contents" in normalized_raw:
+        return 120
+    if re.search(r"\bchapter\s+\d+\b", normalized_raw) and dot_leader_count >= 1:
+        return 100
+    return 0
+
+
 def _text_contains_term(text: str, term: str) -> bool:
     normalized_text = cached_normalize_text(text or "")
     normalized_term = cached_normalize_text(term or "")
@@ -299,18 +313,28 @@ def quick_keyword_score(profile, document) -> int:
 
     source_text = normalized_source_name(document)
     page_text = normalized_page_text(document)
+    page_terms = set(page_text.split())
     source_matches = sum(1 for term in effective_terms if term in source_text)
     content_matches = sum(1 for term in effective_terms if term in page_text)
     phrase_matches = sum(1 for phrase in profile["priority_phrases"] if phrase in source_text or phrase in page_text)
     focus_phrase_matches = sum(1 for phrase in profile.get("focus_phrases", ()) if phrase in source_text or phrase in page_text)
+    exact_focus_matches = len(profile["original_focus_term_set"] & page_terms)
+    exact_specific_focus_matches = len(profile["specific_focus_term_set"] & page_terms)
+    matched_domains = matched_policy_domains(profile, source_text, page_text)
 
     if source_matches == 0 and content_matches == 0 and phrase_matches == 0 and focus_phrase_matches == 0:
         return 0
 
     score = source_matches * 8 + content_matches * 3 + phrase_matches * 30
     score += focus_phrase_matches * 95
+    score += exact_focus_matches * 24
+    score += exact_specific_focus_matches * 95
+    score += len(matched_domains) * 45
     score += document_priority_boost(profile, document, source_text, page_text)
     score += section_relevance_score(profile, page_text, source_text)
+    if profile.get("prefer_company_policy") and exact_specific_focus_matches == 0 and not matched_domains:
+        score -= 40
+    score -= reference_page_penalty(document)
     return score
 
 
@@ -336,6 +360,7 @@ def detailed_keyword_score(profile, document) -> int:
     source_phrase_hits = phrase_match_size(profile["ranked_terms"], source_text, gap_limit=1)
     focus_phrase_hits = sum(1 for phrase in profile.get("focus_phrases", ()) if phrase in page_text)
     source_focus_phrase_hits = sum(1 for phrase in profile.get("focus_phrases", ()) if phrase in source_text)
+    matched_domains = matched_policy_domains(profile, source_text, page_text)
 
     score = exact_source_matches * 50 + source_matches * 20 + content_matches * 3
     score += exact_content_matches * 16
@@ -345,11 +370,14 @@ def detailed_keyword_score(profile, document) -> int:
     score += source_phrase_hits * 45
     score += focus_phrase_hits * 150
     score += source_focus_phrase_hits * 80
+    score += len(matched_domains) * 60
     score += document_priority_boost(profile, document, source_text, page_text)
     score += section_relevance_score(profile, page_text, source_text)
 
     if profile["ranked_terms"] and exact_content_matches == len(profile["ranked_term_set"]):
         score += 120
+
+    score -= reference_page_penalty(document)
 
     return score
 
@@ -372,8 +400,5 @@ def raw_score_relevance(raw_score: float | None) -> float:
 
     if numeric_score < 0:
         numeric_score = 0.0
-
-    if numeric_score >= 1_000_000:
-        return 0.0
 
     return 1.0 / (1.0 + numeric_score)

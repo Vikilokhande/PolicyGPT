@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
-import { askPolicyQuestion, getPolicySources } from "../services/policyService";
+import { askPolicyQuestion } from "../services/policyService";
 import PdfPreview from "./PdfPreview";
 
 export default function ChatBox({ history, onHistoryChange, selectedQuestion }) {
@@ -78,31 +78,6 @@ export default function ChatBox({ history, onHistoryChange, selectedQuestion }) 
           );
         }
       );
-
-      try {
-        const metadata = await getPolicySources(trimmedQuestion);
-
-        onHistoryChange((previous) =>
-          previous.map((entry) =>
-            entry.id === nextEntry.id
-              ? {
-                  ...entry,
-                  sources: metadata.sources?.length ? metadata.sources : entry.sources,
-                  documentName: metadata.documentName || entry.documentName,
-                  pageNumber: metadata.pageNumber || entry.pageNumber,
-                  highlightedPdfPath:
-                    metadata.highlightedPdfPath || entry.highlightedPdfPath,
-                  highlightBoxes:
-                    metadata.highlightBoxes?.length
-                      ? metadata.highlightBoxes
-                      : entry.highlightBoxes,
-                }
-              : entry
-          )
-        );
-      } catch {
-        // Keep the answer visible even if preview metadata fails later.
-      }
     } catch (requestError) {
       const message =
         requestError.message || "Unable to reach the backend right now.";

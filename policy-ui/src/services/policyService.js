@@ -6,6 +6,47 @@ import API, {
 
 const ASK_TIMEOUT_MS = 180000;
 
+function parseSseEvent(block) {
+  const lines = block.split("\n");
+  let event = "message";
+  const dataLines = [];
+
+  lines.forEach((line) => {
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+      return;
+    }
+
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  });
+
+  let data = {};
+  const rawData = dataLines.join("\n");
+  if (rawData) {
+    try {
+      data = JSON.parse(rawData);
+    } catch {
+      data = { type: event, raw: rawData };
+    }
+  }
+
+  return { event, data };
+}
+
+function refreshSourcesInBackground(payload, token, onMetadata) {
+  window.setTimeout(() => {
+    void getPolicySources(payload, token)
+      .then((metadata) => {
+        onMetadata?.(metadata);
+      })
+      .catch(() => {
+        // Keep the streamed answer visible even if source hydration fails later.
+      });
+  }, 0);
+}
+
 function parseQueryMetadata(response) {
   const rawBoxes = response.headers.get("X-Highlight-Boxes");
   const rawSources = response.headers.get("X-Sources");
@@ -39,7 +80,7 @@ function parseQueryMetadata(response) {
   };
 }
 
-export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
+export async function askPolicyQuestion(question, token, onChunk, onMetadata, onEvent) {
   const payload =
     typeof question === "string"
       ? { question }
@@ -61,6 +102,7 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Accept: "text/event-stream",
         ...getAuthHeaders(token),
       },
       body: JSON.stringify(payload),
@@ -105,6 +147,90 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let fullText = "";
+  const contentType = response.headers.get("content-type") || "";
+
+  if (contentType.includes("text/event-stream")) {
+    let buffer = "";
+    let streamFinished = false;
+    let terminalError = null;
+
+    try {
+      while (!streamFinished) {
+        const { value, done } = await reader.read();
+
+        if (done) {
+          break;
+        }
+
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+        while (buffer.includes("\n\n")) {
+          const boundaryIndex = buffer.indexOf("\n\n");
+          const rawBlock = buffer.slice(0, boundaryIndex).trim();
+          buffer = buffer.slice(boundaryIndex + 2);
+
+          if (!rawBlock) {
+            continue;
+          }
+
+          const parsed = parseSseEvent(rawBlock);
+          const payloadData = parsed.data || {};
+          const eventType = payloadData.type || parsed.event;
+
+          if (eventType === "status") {
+            onEvent?.(payloadData);
+            continue;
+          }
+
+          if (eventType === "token") {
+            fullText += payloadData.token || "";
+            onChunk(fullText);
+            continue;
+          }
+
+          if (eventType === "complete") {
+            onEvent?.(payloadData);
+            streamFinished = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+
+          if (eventType === "error") {
+            if (payloadData.partial_answer) {
+              fullText = payloadData.partial_answer;
+              onChunk(fullText);
+            }
+
+            terminalError = new Error(
+              payloadData.message || "The backend stream ended unexpectedly."
+            );
+            onEvent?.(payloadData);
+            streamFinished = true;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        throw new Error("The assistant response timed out while streaming from the backend.");
+      }
+
+      throw new Error(
+        error?.message
+          ? `The backend connection was interrupted: ${error.message}`
+          : "The backend connection was interrupted while streaming the answer."
+      );
+    }
+
+    refreshSourcesInBackground(payload, token, onMetadata);
+
+    if (terminalError && !fullText) {
+      throw terminalError;
+    }
+
+    return fullText;
+  }
 
   try {
     while (true) {
@@ -128,6 +254,8 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata) {
         : "The backend connection was interrupted while streaming the answer."
     );
   }
+
+  refreshSourcesInBackground(payload, token, onMetadata);
 
   return fullText;
 }

@@ -1,3 +1,5 @@
+import hashlib
+
 from .normalization import (
     infer_access_from_source,
     normalize_access,
@@ -8,6 +10,85 @@ from .normalization import (
     normalize_storage_backend,
     source_name,
 )
+
+
+def _normalized_page_index(metadata: dict) -> int:
+    page_value = metadata.get("page")
+    if isinstance(page_value, int) and page_value >= 0:
+        return page_value
+
+    page_number = metadata.get("page_number")
+    if isinstance(page_number, int) and page_number > 0:
+        return page_number - 1
+
+    return 0
+
+
+def _normalize_level(value) -> str:
+    normalized = str(value or "").strip().lower()
+    if normalized in {"document", "section", "paragraph"}:
+        return normalized
+    return "paragraph"
+
+
+def _stable_section_id(metadata: dict) -> str:
+    document_id = normalize_document_id(metadata.get("document_id")) or "unknown-document"
+    page_index = _normalized_page_index(metadata)
+    section_title = str(
+        metadata.get("section_title")
+        or metadata.get("section")
+        or metadata.get("heading")
+        or metadata.get("source_name")
+        or metadata.get("source")
+        or f"page-{page_index + 1}"
+    ).strip()
+    digest = hashlib.sha1(
+        f"{document_id}|{page_index}|{section_title}".encode("utf-8")
+    ).hexdigest()[:12]
+    return f"{document_id}:section:{digest}"
+
+
+def _stable_chunk_id(page_content: str, metadata: dict) -> str:
+    document_id = normalize_document_id(metadata.get("document_id")) or "unknown-document"
+    source_value = str(
+        metadata.get("source_name")
+        or metadata.get("source")
+        or metadata.get("filename")
+        or ""
+    ).strip()
+    page_index = _normalized_page_index(metadata)
+    content_preview = " ".join(str(page_content or "").split())[:240]
+    digest = hashlib.sha1(
+        f"{document_id}|{page_index}|{source_value}|{content_preview}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{document_id}:{page_index}:{digest}"
+
+
+def _normalize_chunk_common(document, *, assign_chunk_id: bool) -> None:
+    metadata = document.metadata
+    page_index = _normalized_page_index(metadata)
+    metadata["page"] = page_index
+    metadata["page_number"] = page_index + 1
+    metadata["source_name"] = metadata.get("source_name") or source_name(metadata.get("source", ""))
+    metadata["document_id"] = normalize_document_id(metadata.get("document_id"))
+    metadata["level"] = _normalize_level(metadata.get("level"))
+    metadata["section_id"] = str(metadata.get("section_id") or _stable_section_id(metadata)).strip()
+    metadata["parent_section"] = str(metadata.get("parent_section") or "").strip()
+
+    if metadata["level"] == "paragraph" and not metadata["parent_section"]:
+        metadata["parent_section"] = metadata["section_id"]
+    elif metadata["level"] != "paragraph":
+        metadata["parent_section"] = metadata["parent_section"]
+
+    if assign_chunk_id:
+        metadata["chunk_id"] = str(
+            metadata.get("chunk_id") or _stable_chunk_id(document.page_content or "", metadata)
+        ).strip()
+    elif metadata.get("chunk_id") is not None:
+        metadata["chunk_id"] = str(metadata.get("chunk_id") or "").strip()
+
+    deleted_value = metadata.get("is_deleted")
+    metadata["is_deleted"] = str(deleted_value or "").strip().lower() in {"1", "true", "yes"}
 
 
 def user_metadata_matches(chunk, user_id: str = "") -> bool:
@@ -87,6 +168,7 @@ def annotate_documents(documents):
         document.metadata["document_scope"] = normalize_scope(document.metadata.get("document_scope"))
         normalized_document_type = normalize_document_type(document.metadata.get("document_type"))
         document.metadata["document_type"] = normalized_document_type or document.metadata["document_scope"]
+        _normalize_chunk_common(document, assign_chunk_id=False)
     return documents
 
 
@@ -111,4 +193,5 @@ def add_access_metadata(chunks):
         chunk.metadata["document_scope"] = normalize_scope(chunk.metadata.get("document_scope"))
         normalized_document_type = normalize_document_type(chunk.metadata.get("document_type"))
         chunk.metadata["document_type"] = normalized_document_type or chunk.metadata["document_scope"]
+        _normalize_chunk_common(chunk, assign_chunk_id=True)
     return chunks

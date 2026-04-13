@@ -1,6 +1,7 @@
 from sqlalchemy import Column,Integer,String,Enum,Text,DateTime,ForeignKey
 from sqlalchemy.sql import func
 from backend.db import Base
+from backend.services.document_status import DOCUMENT_STATUS_INDEXING
 import enum
 
 class Role(str,enum.Enum):
@@ -76,7 +77,7 @@ class Document(Base):
 
     file_size=Column(Integer,nullable=False,default=0)
 
-    embedding_status=Column(String(50),nullable=False,default="pending",index=True)
+    embedding_status=Column(String(50),nullable=False,default=DOCUMENT_STATUS_INDEXING,index=True)
 
     chunk_count=Column(Integer,nullable=False,default=0)
 

@@ -4,6 +4,38 @@ from functools import lru_cache
 from . import config
 from .normalization import cached_normalize_text, normalize_text
 
+_SMALL_TALK_EXACT_MATCHES = {
+    "good day",
+    "good afternoon",
+    "good evening",
+    "good morning",
+    "hello",
+    "hello there",
+    "how are you",
+    "how are you doing",
+    "how is it going",
+    "hey",
+    "hey there",
+    "hi",
+    "hi there",
+    "thank you",
+    "thanks",
+    "thanks a lot",
+}
+_SMALL_TALK_PREFIXES = (
+    "good day ",
+    "good afternoon ",
+    "good evening ",
+    "good morning ",
+    "hello ",
+    "how are you ",
+    "how is it going ",
+    "hey ",
+    "hi ",
+    "thank you ",
+    "thanks ",
+)
+
 
 def extract_terms(value: str):
     short_allowlist = {"hr", "it"}
@@ -65,6 +97,23 @@ def phrase_match_size(query_terms, normalized_text: str, *, gap_limit: int = 2) 
                 return size
 
     return 0
+
+
+def classify_query_intent(question: str):
+    normalized_question = cached_normalize_text(question)
+    words = [token for token in normalized_question.split() if token]
+    word_count = len(words)
+    is_small_talk = (
+        normalized_question in _SMALL_TALK_EXACT_MATCHES
+        or any(normalized_question.startswith(prefix) for prefix in _SMALL_TALK_PREFIXES)
+    )
+
+    return {
+        "classification": "small_talk" if is_small_talk else "document_query",
+        "normalized_question": normalized_question,
+        "word_count": word_count,
+        "skip_retrieval": is_small_talk,
+    }
 
 
 @lru_cache(maxsize=256)

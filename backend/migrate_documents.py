@@ -3,6 +3,7 @@ import logging
 
 from backend.config import LOCAL_MIGRATION_SOURCE
 from backend.db import Base, SessionLocal, engine, ensure_policy_documents_schema
+from backend.services.document_status import DOCUMENT_STATUS_INDEXING
 from backend.services.document_service import (
     get_document_by_original_filename,
     upsert_document,
@@ -43,7 +44,7 @@ def migrate_documents():
                     url=upload_result["public_url"],
                     storage_backend="supabase",
                     local_source_path=None,
-                    embedding_status="pending",
+                    embedding_status=DOCUMENT_STATUS_INDEXING,
                     db=db,
                 )
                 uploaded += 1

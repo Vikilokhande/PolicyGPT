@@ -10,8 +10,6 @@ from langchain_community.document_loaders import PyPDFLoader
 from backend.config import TEMP_FOLDER
 from backend.services.document_loader import cleanup_file, download_pdf
 from backend.services.document_service import (
-    get_document_by_filename,
-    get_document_by_original_filename,
     list_documents_for_processing,
     sync_embedding_results,
 )
@@ -141,10 +139,19 @@ def _get_processing_source(document):
     raise FileNotFoundError(f"No processing source available for {document.filename}")
 
 
-def _load_pdf_pages(document):
+def _processing_access(document_scope: str) -> str:
+    return "management" if str(document_scope or "").strip().lower() == "policy" else "employee"
+
+
+def _load_pdf_pages(document, *, processing_role: str | None = None):
     source_path, temporary_path = _get_processing_source(document)
     context = get_document_context(document.id, filename=document.filename)
     document_scope = context.get("document_scope") or document.document_type or "policy"
+    if processing_role:
+        resolved_role = str(processing_role or "").strip().lower()
+        access_value = "management" if resolved_role == "management" else "employee"
+    else:
+        access_value = _processing_access(document_scope)
     owner_id = str(document.uploaded_by or context.get("user_id") or "")
     user_id = owner_id if document_scope == "user_upload" else ""
 
@@ -163,18 +170,23 @@ def _load_pdf_pages(document):
         page.metadata["filename"] = document.filename
         page.metadata["document_id"] = str(document.id)
         page.metadata["document_filename"] = document.filename
+        page.metadata["local_source_path"] = document.local_source_path or ""
         page.metadata["user_id"] = user_id
         page.metadata["uploaded_by"] = owner_id
         page.metadata["document_scope"] = document_scope
+        page.metadata["scope"] = document_scope
         page.metadata["document_type"] = document.document_type or document_scope
+        page.metadata["access"] = access_value
         page.metadata["storage_backend"] = document.storage_backend
         page.metadata["source_url"] = document.url or ""
+        page_number = page.metadata.get("page")
+        page.metadata["page_number"] = page_number + 1 if isinstance(page_number, int) else None
 
     return pages
 
 
-def load_document_pages_for_processing(document):
-    return _load_pdf_pages(document)
+def load_document_pages_for_processing(document, *, processing_role: str | None = None):
+    return _load_pdf_pages(document, processing_role=processing_role)
 
 
 def load_documents_from_storage():
@@ -219,23 +231,6 @@ def _resolve_source_path(source_path: str):
 
     if source.exists():
         return source, None
-
-    document = get_document_by_filename(source.name) or get_document_by_original_filename(source.name)
-
-    if not document:
-        return None, None
-
-    local_source = Path(document.local_source_path or "")
-
-    if local_source.exists():
-        return local_source, None
-
-    if document.url:
-        logger.info(
-            "Skipping remote PDF download for highlight generation; using source link fallback for %s",
-            source_path,
-        )
-        return None, None
 
     return None, None
 

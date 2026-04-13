@@ -76,6 +76,11 @@ def cached_normalize_text(value: str) -> str:
     return normalize_text(value)
 
 
+def chunk_id_key(document) -> str:
+    metadata = getattr(document, "metadata", {}) or {}
+    return str(metadata.get("chunk_id") or "").strip()
+
+
 def infer_access_from_source(source: str) -> str:
     normalized_source = normalize_text(source_name(source))
     management_keywords = ["security", "confidential", "admin", "management"]
