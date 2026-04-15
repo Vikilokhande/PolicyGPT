@@ -194,6 +194,11 @@ def has_policy_rule_content(text: str) -> bool:
             "rules",
             "allowed",
             "accrual",
+            "privilege",
+            "carry forward",
+            "annual leave",
+            "annual entitlement",
+            "purpose",
         )
     )
 
@@ -247,9 +252,10 @@ def section_relevance_score(profile, page_text: str, source_text: str) -> int:
         "leave types",
         "policy definition",
         "overview",
+        "privilege",
     )
-    medium_priority_terms = ("policy", "scope")
-    low_priority_terms = ("purpose",)
+    medium_priority_terms = ("policy", "scope", "purpose")
+    low_priority_terms = ("carry forward", "annual",)
 
     for term in high_priority_terms:
         if term in leading_text:

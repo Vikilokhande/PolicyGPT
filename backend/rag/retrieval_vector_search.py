@@ -1,6 +1,6 @@
 from fastapi import HTTPException
 
-from . import config
+from backend.config import config
 from .filters import all_documents_filter, policy_filter, tier_filter_payload
 from .logging_utils import log_event, log_pipeline_trace
 from .ranking import candidate_debug_payload, dedupe_vector_candidates, rank_candidate_matches
@@ -29,7 +29,7 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
     if scope == "my-document":
         filter_payload = active_filter
     elif scope == "company":
-        filter_payload = company_filter
+        filter_payload = active_filter if document_id else company_filter
     elif document_id:
         filter_payload = active_filter
 
@@ -111,6 +111,32 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
                 available_metadata_types=resolved_metadata_types(),
             )
             return []
+
+        try:
+            scoped_fallback_candidates = filter_vector_results(
+                fallback_candidates,
+                user_role,
+                scope,
+                document_id,
+                user_id,
+            )
+        except Exception as exc:
+            log_event(
+                "vector_filter_runtime_failure",
+                question=question[:200],
+                scope=scope,
+                document_id=document_id,
+                user_id=user_id,
+                detail=str(exc),
+            )
+            scoped_fallback_candidates = list(fallback_candidates)
+
+        if fallback_candidates and scoped_fallback_candidates:
+            fallback_candidates = scoped_fallback_candidates
+        elif fallback_candidates and not scoped_fallback_candidates and not str(document_id or "").strip():
+            fallback_candidates = list(fallback_candidates)
+        else:
+            fallback_candidates = list(scoped_fallback_candidates)
 
         ranked_fallback_candidates = rank_candidate_matches(
             question,
@@ -234,6 +260,8 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
 
         return []
 
+    filter_retry_used = False
+    filter_failed = False
     if requested_filter_payload and config.VECTOR_FILTERS_BROKEN:
         log_event(
             "FILTER_STATUS",
@@ -248,9 +276,6 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
         filter_failed = True
     else:
         filter_payload = requested_filter_payload
-
-    filter_retry_used = False
-    filter_failed = False
     try:
         raw_candidates = _run_with_timeout(
             "vector_search",
@@ -271,8 +296,9 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             count=0,
             collection_count=collection_count,
             timeout_seconds=config.VECTOR_SEARCH_TIMEOUT_SECONDS,
+            detail="timeout",
         )
-        return []
+        return retry_without_filters("vector-timeout", detail="primary_timeout")
     except Exception as exc:
         filter_failed = True
         if filter_payload:
@@ -367,23 +393,23 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
         user_id=user_id,
         candidates=candidate_debug_payload(raw_candidates),
     )
-    if filter_failed or filter_retry_used:
+    try:
+        filtered_candidates = filter_vector_results(raw_candidates, user_role, scope, document_id, user_id)
+    except Exception as exc:
+        log_event(
+            "vector_filter_runtime_failure",
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=user_id,
+            detail=str(exc),
+        )
+        filter_failed = True
         filtered_candidates = list(raw_candidates)
     else:
-        try:
-            filtered_candidates = filter_vector_results(raw_candidates, user_role, scope, document_id, user_id)
-        except Exception as exc:
-            log_event(
-                "vector_filter_runtime_failure",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                detail=str(exc),
-            )
-            filter_failed = True
-            filtered_candidates = list(raw_candidates)
-        if raw_count > 0 and not filtered_candidates:
+        if filter_failed or filter_retry_used:
+            filter_retry_used = True
+        if raw_count > 0 and not filtered_candidates and not str(document_id or "").strip():
             filtered_candidates = list(raw_candidates)
             filter_retry_used = True
 
@@ -408,6 +434,21 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
         user_id=user_id,
         candidates=candidate_debug_payload(filtered_candidates),
     )
+    if raw_count > 0 and not filtered_candidates and not str(document_id or "").strip():
+        log_event(
+            "DATA_LOSS_GUARD",
+            stage="filtering",
+            input_count=raw_count,
+            output_count=0,
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=user_id,
+            detail="vector_filter_empty",
+        )
+        filtered_candidates = list(raw_candidates)
+    if raw_count > 0 and not filtered_candidates:
+        return retry_without_filters("filtered-scope-empty", raw_count=raw_count)
     ranked_candidates = rank_candidate_matches(question, filtered_candidates, strict_scope=(scope == "my-document"))
 
     if raw_count > 0 and not ranked_candidates:
@@ -437,7 +478,7 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             raw_count=raw_count,
             reason="ranking_removed_all_candidates",
         )
-        ranked_candidates = dedupe_vector_candidates(raw_candidates)
+        ranked_candidates = dedupe_vector_candidates(filtered_candidates or raw_candidates)
 
     if filter_payload and collection_count > 0 and not ranked_candidates:
         log_event(
@@ -450,5 +491,31 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             filter_types=filter_types,
         )
         return retry_without_filters("filtered-empty" if raw_count == 0 else "filtered-mismatch", raw_count=raw_count)
+
+    log_pipeline_trace(
+        stage="ranking",
+        input_count=len(filtered_candidates),
+        output_count=len(ranked_candidates),
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        candidates=candidate_debug_payload(ranked_candidates),
+    )
+
+    if raw_count > 0 and not ranked_candidates:
+        log_event(
+            "DATA_LOSS_GUARD",
+            stage="ranking",
+            input_count=raw_count,
+            output_count=0,
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=user_id,
+            detail="vector_ranking_empty",
+        )
+        ranked_candidates = dedupe_vector_candidates(filtered_candidates or raw_candidates) or list(filtered_candidates or raw_candidates)
+    if raw_count > 0 and not ranked_candidates:
+        raise RuntimeError("DATA LOSS DETECTED IN PIPELINE")
 
     return ranked_candidates[:config.TOP_K_RESULTS]

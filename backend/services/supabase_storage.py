@@ -46,10 +46,17 @@ def _validate_pdf_payload(file_bytes: bytes):
     if len(file_bytes) > MAX_PDF_SIZE_BYTES:
         raise ValueError("Uploaded PDF exceeds the 50 MB size limit.")
 
+def _strip_timestamp_prefix(name: str) -> str:
+    """Remove a leading 13-digit millisecond-epoch timestamp prefix (e.g. '1775061155301_')."""
+    import re as _re
+    return _re.sub(r"^\d{13}_", "", name)
+
 
 def _build_storage_name(file_name: str) -> str:
     source = _validate_pdf_filename(file_name)
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(source).stem).strip("._")
+    # Strip any existing timestamp prefix to avoid double-prefixing on re-upload.
+    clean_source = _strip_timestamp_prefix(Path(source).name)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(clean_source).stem).strip("._")
     stem = stem or "policy_document"
     timestamp = int(time.time() * 1000)
     return f"{timestamp}_{stem}.pdf"

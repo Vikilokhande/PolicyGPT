@@ -46,11 +46,28 @@ def _run_with_timeout(operation: str, timeout_seconds: float, callback, *args, *
 
 
 def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, filter_payload=None):
+    if vector_db is None:
+        log_event(
+            "VECTOR_DB_CALLED",
+            query=question[:200],
+            requested_k=k,
+            filtered=bool(filter_payload),
+            status="missing_vector_db",
+        )
+        raise RuntimeError("Vector search not executed")
+
     vector_adapter = get_vector_store_adapter(vector_db)
     embedding_function = getattr(vector_db, "_embedding_function", None)
     collection = getattr(vector_db, "_collection", None)
 
     if embedding_function is None or collection is None or not hasattr(embedding_function, "embed_query"):
+        log_event(
+            "VECTOR_DB_CALLED",
+            query=question[:200],
+            requested_k=k,
+            filtered=bool(filter_payload),
+            mode="adapter-fallback",
+        )
         log_event("EMBEDDING_STARTED", query=question[:200], filtered=bool(filter_payload), mode="adapter-fallback")
         log_event("VECTOR_SEARCH_STARTED", query=question[:200], requested_k=k, filtered=bool(filter_payload), mode="adapter-fallback")
         chroma_started = time.perf_counter()
@@ -70,8 +87,16 @@ def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, fil
             requested_k=k,
             mode="adapter-fallback",
         )
+        if results is None:
+            raise RuntimeError("Vector search not executed")
         return results
 
+    log_event(
+        "VECTOR_DB_CALLED",
+        query=question[:200],
+        requested_k=k,
+        filtered=bool(filter_payload),
+    )
     log_event("EMBEDDING_STARTED", query=question[:200], filtered=bool(filter_payload))
     embed_started = time.perf_counter()
     query_embedding = embedding_function.embed_query(question)
@@ -101,6 +126,8 @@ def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, fil
         filtered=bool(filter_payload),
         requested_k=k,
     )
+    if results is None:
+        raise RuntimeError("Vector search not executed")
     return results
 
 

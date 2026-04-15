@@ -162,38 +162,28 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
             retrieved_chunks=0,
             cacheable=False,
         )
-        return {
-            "docs": docs,
-            "retrieval_called": True,
-            "cache_identity": cache_identity,
-            "source_signature": [],
-            "primary_doc": primary_doc,
-            "details": details,
-            "sources": sources,
-            "headers": response_headers(details, sources),
-            "question_payloads": [],
-            "selected_context": [],
-            "total_context_tokens": 0,
-            "total_source_elapsed_ms": 0.0,
-            "context_build_elapsed_ms": 0.0,
-            "retrieval_elapsed_ms": retrieval_elapsed_ms,
-            "retrieval_diagnostics": retrieval_diagnostics,
-            "cacheable": False,
-            "cache_skip_reason": str(retrieval_diagnostics.get("cache_skip_reason") or "no_context"),
-            "cache_hit": False,
-        }
 
     preprocessing_started = time.perf_counter()
-    question_payloads, total_context_tokens, total_source_elapsed_ms = prepare_question_payloads(question, docs)
-    selected_context = selected_context_payload(docs)
-    context_build_elapsed_ms = round((time.perf_counter() - preprocessing_started) * 1000, 2)
-    has_meaningful_context = any(context_has_meaningful_text(payload.get("context") or "") for payload in question_payloads)
+    if docs:
+        question_payloads, total_context_tokens, total_source_elapsed_ms = prepare_question_payloads(question, docs)
+        selected_context = selected_context_payload(docs)
+        context_build_elapsed_ms = round((time.perf_counter() - preprocessing_started) * 1000, 2)
+        has_meaningful_context = any(context_has_meaningful_text(payload.get("context") or "") for payload in question_payloads)
+    else:
+        question_payloads = []
+        total_context_tokens = 0
+        total_source_elapsed_ms = 0.0
+        selected_context = []
+        context_build_elapsed_ms = 0.0
+        has_meaningful_context = False
     cacheable = bool(retrieval_diagnostics.get("cacheable")) and len(docs) >= rag_config.MIN_VECTOR_RESULTS_TO_KEEP and has_meaningful_context
     cache_skip_reason = str(retrieval_diagnostics.get("cache_skip_reason") or "")
     if len(docs) < rag_config.MIN_VECTOR_RESULTS_TO_KEEP:
         cache_skip_reason = "weak_context"
     elif not has_meaningful_context or not docs:
         cache_skip_reason = "no_context"
+    if not docs:
+        cacheable = False
 
     return {
         "docs": docs,
@@ -292,25 +282,26 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
         except Exception:
             invalidation_reason = "revalidation_failed"
 
+        retrieval_called = bool(cached_payload.get("retrieval_called"))
+        vector_search_called = bool((cached_payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
+        if not retrieval_called or not vector_search_called:
+            invalidation_reason = invalidation_reason or "retrieval_not_executed"
+            from backend.core import log_event
+
+            log_event(
+                "CRITICAL_FAILURE",
+                reason="retrieval_not_executed",
+                retrieval_called=retrieval_called,
+                vector_search_called=vector_search_called,
+                cache_hit=True,
+                question=question[:200],
+                scope=scope,
+                document_id=document_id,
+                user_id=str(current_user.id),
+            )
+
         if not invalidation_reason:
             cached_payload["cache_hit"] = True
-            retrieval_called = bool(cached_payload.get("retrieval_called"))
-            vector_search_called = bool((cached_payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
-            if not retrieval_called or not vector_search_called:
-                from backend.core import log_event
-
-                log_event(
-                    "CRITICAL_FAILURE",
-                    reason="retrieval_not_executed",
-                    retrieval_called=retrieval_called,
-                    vector_search_called=vector_search_called,
-                    cache_hit=True,
-                    question=question[:200],
-                    scope=scope,
-                    document_id=document_id,
-                    user_id=str(current_user.id),
-                )
-                raise RuntimeError("CRITICAL: retrieval not executed")
             return cached_payload
 
     payload = build_query_execution_payload(
@@ -325,7 +316,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
     payload = dict(payload)
     retrieval_called = bool(payload.get("retrieval_called"))
     vector_search_called = bool((payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
-    if not retrieval_called or not vector_search_called:
+    if not retrieval_called:
         from backend.core import log_event
 
         log_event(
@@ -338,7 +329,21 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
             document_id=document_id,
             user_id=str(current_user.id),
         )
-        raise RuntimeError("CRITICAL: retrieval not executed")
+        raise RuntimeError("CRITICAL: Retrieval never executed")
+    if not vector_search_called:
+        from backend.core import log_event
+
+        log_event(
+            "CRITICAL_FAILURE",
+            reason="vector_search_not_executed",
+            retrieval_called=retrieval_called,
+            vector_search_called=vector_search_called,
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=str(current_user.id),
+        )
+        raise RuntimeError("Vector search not executed")
     return payload
 
 
@@ -355,6 +360,10 @@ def get_cached_query_execution_payload(*, question: str, current_user: User, use
         return None
     cached_payload = dict(cached_payload)
     if not list(cached_payload.get("docs") or []):
+        return None
+    retrieval_called = bool(cached_payload.get("retrieval_called"))
+    vector_search_called = bool((cached_payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
+    if not retrieval_called or not vector_search_called:
         return None
     cache_identity = dict(cached_payload.get("cache_identity") or {})
     if not cache_identity:

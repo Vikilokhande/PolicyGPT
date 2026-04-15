@@ -10,6 +10,7 @@ from .ranking import (
     build_candidate_entry,
     candidate_debug_payload,
     candidate_similarity_payload,
+    filter_relevant_entries,
     ensure_required_policy_context,
     has_sufficient_topic_match,
     scored_candidate_entries,
@@ -46,6 +47,8 @@ def _log_pipeline_stage(stage_name: str, *, input_count: int, output_count: int,
         candidates=candidate_trace,
         **{k: v for k, v in payload.items() if k not in {"documents", "chunks"}},
     )
+    if drop_point:
+        log_event("DROP_POINT_DETECTED", stage=stage_name, **payload)
     return drop_point
 
 
@@ -96,6 +99,35 @@ def _trace_candidates(candidates, *, limit: int = config.RAW_VECTOR_LOG_LIMIT):
     return trace
 
 
+def _guard_candidates(
+    stage_name: str,
+    *,
+    input_candidates,
+    output_candidates,
+    question: str,
+    scope: str,
+    document_id: str,
+    user_id: str,
+    detail: str = "",
+):
+    if input_candidates and not output_candidates:
+        log_event(
+            "DATA_LOSS_GUARD",
+            stage=stage_name,
+            input_count=len(list(input_candidates)),
+            output_count=0,
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=user_id,
+            detail=detail,
+        )
+        output_candidates = list(input_candidates)
+    if input_candidates and not output_candidates:
+        raise RuntimeError("DATA LOSS DETECTED IN PIPELINE")
+    return output_candidates
+
+
 def _document_snapshot_candidates(document_id: str):
     normalized_document_id = normalize_document_id(document_id)
     if not normalized_document_id:
@@ -112,11 +144,12 @@ def _select_diverse_candidates(question: str, candidates, *, min_chunks: int, ma
     profile = build_query_profile(question)
     ranked_entries = scored_candidate_entries(question, _dedupe_quality_candidates(candidates), strict_scope=True)
     if not ranked_entries:
-        ranked_entries = [
-            build_candidate_entry(profile, document, raw_score)
-            for document, raw_score in _dedupe_quality_candidates(candidates)
-        ]
-        ranked_entries_filtered = [entry for entry in ranked_entries if entry["combined_relevance"] > 0]
+        ranked_entries = []
+        for document, raw_score in _dedupe_quality_candidates(candidates):
+            entry = build_candidate_entry(profile, document, raw_score)
+            if entry is not None:
+                ranked_entries.append(entry)
+        ranked_entries_filtered = filter_relevant_entries(ranked_entries)
         if ranked_entries_filtered:
             ranked_entries = ranked_entries_filtered
         ranked_entries.sort(
@@ -167,19 +200,12 @@ def _best_effort_matches(question: str, *candidate_groups, strict_scope: bool = 
         return [(entry["document"], entry["raw_score"]) for entry in ranked_entries[:config.TOP_K_RESULTS]]
 
     profile = build_query_profile(question)
-    fallback_entries = [
-        build_candidate_entry(profile, document, raw_score)
-        for document, raw_score in merged_candidates
-    ]
-    fallback_entries = [
-        entry
-        for entry in fallback_entries
-        if (
-            float(entry.get("combined_relevance", 0.0)) > 0.0
-            or float(entry.get("keyword_score", 0.0)) > 0.0
-            or float(entry.get("vector_similarity", 0.0)) > 0.0
-        )
-    ]
+    fallback_entries = []
+    for document, raw_score in merged_candidates:
+        entry = build_candidate_entry(profile, document, raw_score)
+        if entry is not None:
+            fallback_entries.append(entry)
+    fallback_entries = filter_relevant_entries(fallback_entries)
     if fallback_entries:
         fallback_entries.sort(
             key=lambda item: (
@@ -292,6 +318,20 @@ def _refine_final_matches(question: str, user_role: str, user_id: str, matches):
     return refined_matches
 
 
+def _grounded_final_matches(question: str, matches):
+    query_terms = tuple(build_query_profile(question).get("grounding_query_terms") or ())
+    if not matches or not query_terms:
+        return list(matches or [])
+
+    filtered_matches = [
+        (document, score)
+        for document, score in list(matches or [])
+        if len((getattr(document, "page_content", "") or "").strip()) > 50
+        and any(term in (getattr(document, "page_content", "") or "").lower() for term in query_terms)
+    ]
+    return filtered_matches or list(matches or [])
+
+
 def _retrieve_documents_cached(
     question: str,
     user_role: str,
@@ -301,6 +341,14 @@ def _retrieve_documents_cached(
     cache_version: int,
 ):
     _ = cache_version
+    log_event(
+        "RETRIEVAL_ENTRY",
+        question=question[:200],
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        user_role=user_role,
+    )
     log_event(
         "RETRIEVAL_STARTED",
         question=question[:200],
@@ -550,6 +598,15 @@ def _retrieve_documents_cached(
     )
     raw_vector_result_count = len(all_vector_matches)
     raw_vector_matches_snapshot = list(all_vector_matches)
+    if raw_vector_result_count == 0:
+        log_event(
+            "OVER_FILTERING_DETECTED",
+            stage="filtered_vector_search",
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=user_id,
+        )
 
     if not final_matches and all_vector_matches:
         final_matches = _best_effort_matches(
@@ -561,6 +618,16 @@ def _retrieve_documents_cached(
             retrieval_path = "best-effort"
 
     validated_matches = ensure_required_policy_context(question, final_matches, company_matches, collection_matches)
+    validated_matches = _guard_candidates(
+        "policy_context",
+        input_candidates=final_matches,
+        output_candidates=validated_matches,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        detail="policy_context_validation",
+    )
     if list(validated_matches) != list(final_matches):
         retrieval_path = f"{retrieval_path}-policy-validated"
         log_event(
@@ -589,6 +656,26 @@ def _retrieve_documents_cached(
         if not normalize_document_id(document.metadata.get("document_id"))
         or normalize_document_id(document.metadata.get("document_id")) in active_document_ids
     ]
+    all_vector_matches = _guard_candidates(
+        "filtering_all",
+        input_candidates=raw_vector_matches_snapshot,
+        output_candidates=all_vector_matches,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        detail="inactive_document_filter_all",
+    )
+    final_matches = _guard_candidates(
+        "filtering_final",
+        input_candidates=final_matches or all_vector_matches,
+        output_candidates=final_matches,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        detail="inactive_document_filter_final",
+    )
     record_drop(
         "filtering",
         _log_pipeline_stage(
@@ -631,6 +718,16 @@ def _retrieve_documents_cached(
         ),
     )
     final_matches = _refine_final_matches(question, user_role, user_id, refinement_seed_matches)
+    final_matches = _guard_candidates(
+        "refinement",
+        input_candidates=refinement_seed_matches,
+        output_candidates=final_matches,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        detail="refinement_empty",
+    )
     if len(refinement_seed_matches) > 0 and len(final_matches) == 0:
         record_drop("refinement", True)
     if not final_matches and all_vector_matches:
@@ -655,6 +752,8 @@ def _retrieve_documents_cached(
         if final_matches:
             retrieval_path = f"{retrieval_path}-force-nonempty"
 
+    final_matches = _grounded_final_matches(question, final_matches)
+
     if final_matches and len(final_matches) < MIN_RETRIEVAL_CHUNKS:
         log_event(
             "INSUFFICIENT_CONTEXT_BLOCKED",
@@ -669,8 +768,37 @@ def _retrieve_documents_cached(
         retrieval_path = f"{retrieval_path}-insufficient-context"
 
     final_documents = [document for document, _score in final_matches[:config.TOP_K_RESULTS]]
+    if final_matches and not final_documents:
+        raise RuntimeError("DATA LOSS DETECTED IN PIPELINE")
     selected_entries = scored_candidate_entries(question, final_matches)
     best_combined_score = round(best_entry_similarity(selected_entries), 4) if selected_entries else 0.0
+    if len(final_documents) == 0:
+        recovery_entries = selected_entries or scored_candidate_entries(
+            question,
+            raw_vector_matches_snapshot or all_vector_matches,
+            strict_scope=(scope == "my-document"),
+        )
+        if recovery_entries:
+            log_event(
+                "RECOVERY_MODE_TRIGGERED",
+                question=question[:200],
+                scope=scope,
+                document_id=document_id,
+                user_id=user_id,
+                candidate_count=len(recovery_entries),
+            )
+            final_matches = [
+                (entry["document"], entry.get("raw_score"))
+                for entry in sorted(
+                    recovery_entries,
+                    key=lambda item: float(item.get("score", 0.0)),
+                    reverse=True,
+                )[:3]
+            ]
+            final_matches = _grounded_final_matches(question, final_matches)
+            final_documents = [document for document, _score in final_matches[:config.TOP_K_RESULTS]]
+            selected_entries = scored_candidate_entries(question, final_matches)
+            best_combined_score = round(best_entry_similarity(selected_entries), 4) if selected_entries else 0.0
     if vector_result_count > 0 and len(final_documents) == 0:
         log_event(
             "CRITICAL_PIPELINE_FAILURE",
@@ -684,17 +812,18 @@ def _retrieve_documents_cached(
         )
         fallback_candidates = raw_vector_matches_snapshot or all_vector_matches
         if fallback_candidates:
-            final_matches = _best_effort_matches(
+            ranked_fallback = _best_effort_matches(
                 question,
                 fallback_candidates,
                 strict_scope=(scope == "my-document"),
             )
-            if not final_matches:
-                final_matches = list(fallback_candidates)[:config.TOP_K_RESULTS]
+            if not ranked_fallback:
+                ranked_fallback = list(fallback_candidates)
+            final_matches = list(ranked_fallback)[:3]
             final_documents = [document for document, _score in final_matches]
             selected_entries = scored_candidate_entries(question, final_matches)
             best_combined_score = round(best_entry_similarity(selected_entries), 4) if selected_entries else 0.0
-            retrieval_path = f"{retrieval_path}-critical-fallback"
+            retrieval_path = f"{retrieval_path}-critical-fallback-top3"
     score_gate_threshold_passed = (
         bool(final_matches)
         and len(final_documents) >= MIN_RETRIEVAL_CHUNKS
@@ -702,9 +831,12 @@ def _retrieve_documents_cached(
     )
     if final_documents and not score_gate_threshold_passed:
         final_matches = list(final_matches[:3])
+        final_matches = _grounded_final_matches(question, final_matches)
         final_documents = [document for document, _score in final_matches]
         selected_entries = scored_candidate_entries(question, final_matches)
     final_context_length = sum(len(document.page_content or "") for document in final_documents)
+    if vector_result_count > 0 and len(final_documents) == 0:
+        raise RuntimeError("DATA LOSS DETECTED IN PIPELINE")
     retrieval_elapsed_ms = round((time.perf_counter() - retrieval_started) * 1000, 2)
     if retrieval_elapsed_ms < 10:
         log_event(
@@ -731,7 +863,7 @@ def _retrieve_documents_cached(
             vector_result_count=vector_result_count,
             final_chunk_count=len(final_documents),
         )
-    score_gate_passed = bool(final_documents)
+    score_gate_passed = bool(final_documents) or vector_result_count > 0
     cacheable = score_gate_threshold_passed and len(final_documents) >= config.MIN_VECTOR_RESULTS_TO_KEEP
     if not final_documents:
         cache_skip_reason = "no_context"
@@ -821,6 +953,14 @@ def _retrieve_documents_cached(
         final_scores=candidate_similarity_payload(selected_entries, limit=config.TOP_K_RESULTS),
     )
     log_event(
+        "FINAL_CHUNK_COUNT",
+        question=question[:200],
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        count=len(final_documents),
+    )
+    log_event(
         "FINAL_CHUNKS",
         question=question[:200],
         scope=scope,
@@ -908,6 +1048,15 @@ def _retrieve_documents_cached(
         cacheable=cacheable,
         cache_skip_reason=cache_skip_reason,
         final_chunks=len(final_documents),
+    )
+    log_pipeline_trace(
+        stage="final_return",
+        input_count=len(final_matches),
+        output_count=len(final_documents),
+        scope=scope,
+        document_id=document_id,
+        user_id=user_id,
+        path=retrieval_path,
     )
     return tuple(final_documents), retrieval_diagnostics
 

@@ -40,12 +40,13 @@ LEXICAL_TOP_DOCUMENTS = 8
 LEXICAL_TOP_CHUNKS_PER_DOCUMENT = 12
 VECTOR_DB_LOCK = RLock()
 VECTOR_CACHE_VERSION = 0
-RETRIEVAL_PIPELINE_CACHE_VERSION = 3
+RETRIEVAL_PIPELINE_CACHE_VERSION = 5  # bumped after leave-policy scoring fixes (2026-04-15)
 VECTOR_SYNC_VALIDATED = False
 VECTOR_FILTERS_BROKEN = False
 MANAGEMENT_ROLE_ALIASES = {"management", "admin", "hr"}
 POLICY_PRIORITY_TERMS = {
     "benefits",
+    "carry",
     "conveyance",
     "employee",
     "employees",
@@ -53,27 +54,36 @@ POLICY_PRIORITY_TERMS = {
     "encashment",
     "expense",
     "expenses",
+    "forward",
     "hr",
     "leave",
+    "limit",
     "maternity",
+    "maximum",
+    "minimum",
     "policy",
     "privilege",
     "reimbursement",
     "travel",
 }
 POLICY_PRIORITY_PHRASES = (
+    "carry forward",
+    "carry forward limit",
     "conveyance reimbursement",
     "domestic travel",
     "expense reimbursement",
     "employee policy",
     "hr policy",
     "leave policy",
+    "leave carry forward",
     "leave encashment",
     "leave travel allowance",
     "leave travel concession",
     "loss of pay",
     "maternity leave",
+    "maximum leave",
     "privilege leave",
+    "purpose of",
     "travel allowance",
     "travel reimbursement",
 )
@@ -110,12 +120,16 @@ REDUCED_SECTION_TERMS = (
 )
 QUERY_EXPANSION_MAP = {
     "it": ("technology", "security", "policy", "access"),
-    "leave": ("hr", "policy", "employee", "vacation", "maternity", "entitlement"),
+    "leave": ("hr", "policy", "employee", "vacation", "maternity", "entitlement", "privilege", "carry", "forward"),
     "vacation": ("hr", "policy", "leave", "employee"),
     "maternity": ("hr", "policy", "leave", "employee"),
     "encash": ("leave", "policy", "encashment"),
     "encashed": ("leave", "policy", "encash", "encashment"),
     "encashment": ("leave", "policy", "encash"),
+    "carry": ("leave", "policy", "forward", "limit"),
+    "forward": ("leave", "policy", "carry", "limit"),
+    "privilege": ("leave", "policy", "hr", "employee", "annual"),
+    "purpose": ("leave", "policy", "objective", "scope"),
     "pto": ("hr", "policy", "leave"),
     "payroll": ("hr", "policy", "employee", "salary"),
     "password": ("security", "policy", "credentials", "authentication", "access", "definition"),
@@ -137,14 +151,17 @@ POLICY_DOMAIN_TERMS = {
     "hr": frozenset(
         {
             "attendance",
+            "carry",
             "employee",
             "employees",
+            "forward",
             "holiday",
             "holidays",
             "hr",
             "leave",
             "maternity",
             "payroll",
+            "privilege",
             "vacation",
         }
     ),
@@ -208,7 +225,9 @@ GENERIC_RELEVANCE_TERMS = {
     "per",
     "provided",
     "provide",
-    "purpose",
+    # NOTE: "purpose" intentionally NOT in GENERIC_RELEVANCE_TERMS —
+    # it is a meaningful term in "purpose of the leave policy" queries
+    # and must not be suppressed from scoring.
     "required",
     "section",
     "show",

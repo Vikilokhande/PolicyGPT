@@ -1,12 +1,13 @@
-from . import config
+from backend.config import config
 from .filters import tier_matches_chunk
 from .logging_utils import log_pipeline_trace
-from .normalization import chunk_id_key
+from .normalization import chunk_id_key, normalize_document_id
 from .query_processing import build_query_profile
 from .ranking import (
     best_entry_similarity,
     build_candidate_entry,
     dedupe_vector_candidates,
+    filter_relevant_entries,
     has_direct_relevance_evidence,
     rank_candidate_matches,
     scored_candidate_entries,
@@ -30,6 +31,7 @@ def lexical_candidates(
 ):
     chunks = accessible_snapshot_documents(user_role, scope, document_id, user_id)
     profile = build_query_profile(question)
+    requested_document_id = normalize_document_id(document_id)
 
     if not chunks or not profile["query_terms"]:
         return []
@@ -61,11 +63,39 @@ def lexical_candidates(
             grouped_chunk_map.values(),
             key=lambda item: (-item[1], str(item[0].metadata.get("document_id") or "")),
         )[:config.LEXICAL_TOP_CHUNKS_PER_DOCUMENT]:
-            candidate_entries.append(build_candidate_entry(profile, chunk, raw_score=None))
+            entry = build_candidate_entry(profile, chunk, raw_score=None)
+            if entry is not None:
+                candidate_entries.append(entry)
 
-    candidate_entries = [entry for entry in candidate_entries if entry["combined_relevance"] > 0]
+    if requested_document_id:
+        candidate_entries = [
+            entry
+            for entry in candidate_entries
+            if str(entry.get("document_id") or "").strip() == requested_document_id
+        ]
+
+    if len(candidate_entries) > 100:
+        candidate_entries = sorted(
+            candidate_entries,
+            key=lambda item: float(item.get("score", 0.0) or 0.0),
+            reverse=True,
+        )[:100]
+
+    candidate_entries = filter_relevant_entries(candidate_entries)
     if scope == "my-document":
-        candidate_entries = [entry for entry in candidate_entries if has_direct_relevance_evidence(entry)]
+        candidate_entries = sorted(
+            candidate_entries,
+            key=lambda entry: (
+                0 if has_direct_relevance_evidence(entry) else 1,
+                -float(entry.get("combined_relevance", entry.get("score", 0.0)) or 0.0),
+            ),
+        )
+    else:
+        candidate_entries = sorted(
+            candidate_entries,
+            key=lambda entry: float(entry.get("combined_relevance", entry.get("score", 0.0)) or 0.0),
+            reverse=True,
+        )
 
     return [item["document"] for item in select_ranked_candidates(candidate_entries, profile=profile)]
 

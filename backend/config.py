@@ -22,3 +22,7 @@ TEMP_FOLDER = os.getenv("TEMP_FOLDER", "backend/temp").strip()
 LOCAL_MIGRATION_SOURCE = os.getenv("LOCAL_MIGRATION_SOURCE", "policies").strip()
 
 MAX_PDF_SIZE_BYTES = int(os.getenv("MAX_PDF_SIZE_BYTES", str(50 * 1024 * 1024)))
+
+# Re-export the RAG config module for retrieval components that share a common
+# `from backend.config import config` import path.
+from backend.rag import config as config  # noqa: E402

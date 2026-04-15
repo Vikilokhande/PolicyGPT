@@ -120,6 +120,12 @@ def classify_query_intent(question: str):
 def build_query_profile(question: str):
     normalized_question = cached_normalize_text(question)
     original_query_terms = tuple(dict.fromkeys(extract_terms(question)))
+    short_focus_allowlist = {"hr", "it"}
+    phrase_query_terms = tuple(
+        term
+        for term in original_query_terms
+        if len(term) > 1 and term not in config.QUERY_STOPWORDS
+    )
     phrase_terms = tuple(
         term for term in original_query_terms if len(term) > 1 and term not in config.FOCUS_PHRASE_STOPWORDS
     )
@@ -134,7 +140,7 @@ def build_query_profile(question: str):
         if len(term) > 2 and term not in config.QUERY_STOPWORDS and term not in config.GENERIC_RELEVANCE_TERMS
     )
     priority_terms = tuple(term for term in query_terms if term in config.POLICY_PRIORITY_TERMS)
-    priority_phrases = tuple(
+    matched_priority_phrases = tuple(
         phrase
         for phrase in config.POLICY_PRIORITY_PHRASES
         if phrase in normalized_question
@@ -145,32 +151,115 @@ def build_query_profile(question: str):
         if term in config.DOCUMENT_PRIORITY_HINTS
     )
     asks_numeric_answer = bool(
-        re.search(r"\b(how many|number|days|count)\b", normalized_question)
+        re.search(r"\b(how many|number|days|count|maximum|minimum|limit|carry forward|carryforward)\b", normalized_question)
     )
     focus_phrases = tuple(
         dict.fromkeys(
             " ".join(phrase_terms[index:index + 2])
             for index in range(max(0, len(phrase_terms) - 1))
             if len(phrase_terms[index:index + 2]) == 2
-            and not any(term in config.FOCUS_PHRASE_GENERIC_TERMS for term in phrase_terms[index:index + 2])
+            and not any(
+                term in config.FOCUS_PHRASE_GENERIC_TERMS
+                or term in config.QUERY_STOPWORDS
+                or term in config.GENERIC_RELEVANCE_TERMS
+                for term in phrase_terms[index:index + 2]
+            )
         )
     )
+    priority_phrases = tuple(dict.fromkeys((*matched_priority_phrases, *focus_phrases)))
     specific_focus_terms = tuple(
         term
         for term in phrase_terms
-        if term
-        not in {
-            "day",
-            "days",
-            "leave",
-            "policy",
-            "rule",
-            "rules",
-        }
+        if (
+            (len(term) > 2 or term in short_focus_allowlist)
+            and term not in config.QUERY_STOPWORDS
+            and term not in config.GENERIC_RELEVANCE_TERMS
+            and term
+            not in {
+                "day",
+                "days",
+                # NOTE: "leave" intentionally NOT excluded — it is the primary domain
+                # signal for leave-policy queries and must contribute to scoring.
+                "policy",
+                "rule",
+                "rules",
+            }
+        )
+    )
+    domain_hint = None
+    if "leave" in normalized_question:
+        domain_hint = "leave_policy"
+    elif (
+        "password" in normalized_question
+        or "security" in normalized_question
+        or "information security" in normalized_question
+        or "it policy" in normalized_question
+        or "information technology" in normalized_question
+        or "it" in original_query_terms
+    ):
+        domain_hint = "security_policy"
+
+    main_keywords = list(specific_focus_terms)
+    if domain_hint == "leave_policy" and "leave" not in main_keywords:
+        main_keywords.insert(0, "leave")
+    if "password" in normalized_question and "password" not in main_keywords:
+        main_keywords.insert(0, "password")
+    elif domain_hint == "security_policy":
+        for security_term in ("it", "security"):
+            if security_term in original_query_terms and security_term not in main_keywords:
+                main_keywords.insert(0, security_term)
+        if not any(term in {"it", "security", "password"} for term in main_keywords):
+            main_keywords.insert(0, "security")
+
+    if not main_keywords:
+        fallback_terms = (
+            specific_focus_terms
+            or tuple(
+                term
+                for term in phrase_query_terms
+                if term not in config.QUERY_STOPWORDS and term not in config.GENERIC_RELEVANCE_TERMS
+            )
+            or tuple(
+                term
+                for term in ranked_terms
+                if term not in config.GENERIC_RELEVANCE_TERMS and (len(term) > 2 or term in short_focus_allowlist)
+            )
+        )
+        if fallback_terms:
+            main_keywords.append(fallback_terms[0])
+
+    main_keywords = tuple(dict.fromkeys(main_keywords))
+    asks_applicability = bool(
+        re.search(r"\b(apply|applies|applicability|scope|eligible|eligibility)\b", normalized_question)
+        or normalized_question.startswith("who does")
+    )
+    asks_objective = bool(
+        re.search(r"\b(objective|purpose|intent|aim|goal|overview)\b", normalized_question)
+    )
+    asks_password_guidance = bool(
+        "password" in normalized_question
+        and re.search(r"\b(strong|characteristics|minimum|length|special|controls?)\b", normalized_question)
+    )
+    grounding_query_terms = tuple(
+        dict.fromkeys(
+            term
+            for term in (
+                specific_focus_terms
+                or main_keywords
+                or original_focus_terms
+                or ranked_terms
+                or query_terms
+                or original_query_terms
+            )
+            if term
+            and term not in config.QUERY_STOPWORDS
+            and (len(term) > 2 or term in short_focus_allowlist)
+        )
     )
     return {
         "normalized_question": normalized_question,
         "original_query_terms": original_query_terms,
+        "phrase_query_terms": phrase_query_terms,
         "query_terms": query_terms,
         "query_term_set": query_term_set,
         "ranked_terms": ranked_terms,
@@ -182,8 +271,14 @@ def build_query_profile(question: str):
         "priority_terms": priority_terms,
         "priority_phrases": priority_phrases,
         "focus_phrases": focus_phrases,
+        "grounding_query_terms": grounding_query_terms,
         "specific_focus_terms": specific_focus_terms,
         "specific_focus_term_set": frozenset(specific_focus_terms),
+        "main_keywords": main_keywords,
+        "domain_hint": domain_hint,
+        "asks_applicability": asks_applicability,
+        "asks_objective": asks_objective,
+        "asks_password_guidance": asks_password_guidance,
         "document_priority_terms": document_priority_terms,
         "required_policy_domains": required_policy_domains,
         "prefer_company_policy": bool(required_policy_domains or priority_terms or priority_phrases),

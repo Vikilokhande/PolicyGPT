@@ -61,7 +61,10 @@ def _build_retry_session() -> requests.Session:
         status=MAX_DOWNLOAD_ATTEMPTS,
         backoff_factor=DOWNLOAD_RETRY_DELAY_SECONDS,
         allowed_methods=frozenset({"GET", "HEAD"}),
-        status_forcelist=(400, 408, 425, 429, 500, 502, 503, 504),
+        # NOTE: 400 (Bad Request) is intentionally excluded — it is a permanent client error
+        # (e.g. wrong filename/URL in Supabase) and retrying it wastes time.
+        # Only retry on server-side transient errors (5xx) and rate-limit codes.
+        status_forcelist=(408, 425, 429, 500, 502, 503, 504),
         raise_on_status=False,
         respect_retry_after_header=True,
     )

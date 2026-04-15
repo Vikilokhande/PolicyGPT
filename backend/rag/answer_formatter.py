@@ -19,7 +19,19 @@ def _split_sentences(value: str) -> list[str]:
     ]
 
 
+def _is_metadata_sentence(sentence: str) -> bool:
+    normalized = _clean_text(sentence).lower()
+    if not normalized:
+        return True
+    return (
+        normalized.startswith("document id:")
+        or normalized == "content:"
+        or (normalized.startswith("[") and normalized.endswith("]"))
+    )
+
+
 def extractive_answer_from_context(question: str, context: str, *, max_sentences: int = 2) -> str:
+    needs_numeric_answer = query_needs_numeric_answer(question)
     question_terms = {
         term
         for term in re.findall(r"[a-z0-9-]+", str(question or "").lower())
@@ -28,6 +40,8 @@ def extractive_answer_from_context(question: str, context: str, *, max_sentences
     ranked_sentences = []
 
     for sentence in _split_sentences(context):
+        if _is_metadata_sentence(sentence):
+            continue
         sentence_terms = {
             term
             for term in re.findall(r"[a-z0-9-]+", sentence.lower())
@@ -37,7 +51,7 @@ def extractive_answer_from_context(question: str, context: str, *, max_sentences
             continue
 
         overlap = len(question_terms & sentence_terms)
-        numeric_bonus = 1 if re.search(r"\b\d+(?:\.\d+)?\b", sentence) else 0
+        numeric_bonus = 1 if needs_numeric_answer and re.search(r"\b\d+(?:\.\d+)?\b", sentence) else 0
         ranked_sentences.append((overlap + numeric_bonus, sentence))
 
     ranked_sentences.sort(key=lambda item: (-item[0], len(item[1])))

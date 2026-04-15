@@ -78,7 +78,16 @@ def cached_normalize_text(value: str) -> str:
 
 def chunk_id_key(document) -> str:
     metadata = getattr(document, "metadata", {}) or {}
-    return str(metadata.get("chunk_id") or "").strip()
+    chunk_id = metadata.get("chunk_id") or metadata.get("id")
+
+    if chunk_id:
+        return str(chunk_id)
+
+    doc_id = metadata.get("document_id", "")
+    page = metadata.get("page", "")
+    content_hash = hash((document.page_content or "")[:200])
+
+    return f"{doc_id}:{page}:{content_hash}"
 
 
 def infer_access_from_source(source: str) -> str:

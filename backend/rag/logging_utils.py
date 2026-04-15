@@ -41,6 +41,14 @@ def log_event(event: str, **payload):
 def log_pipeline_trace(stage: str, *, input_count: int, output_count: int, **payload):
     drop_point = bool(int(input_count) > 0 and int(output_count) == 0)
     log_event(
+        "PIPELINE_STAGE",
+        stage=str(stage),
+        input_count=int(input_count),
+        output_count=int(output_count),
+        drop_point=drop_point,
+        **payload,
+    )
+    log_event(
         "PIPELINE_TRACE",
         stage=str(stage),
         input_count=int(input_count),

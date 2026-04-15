@@ -429,8 +429,10 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
         )
         raise
 
-    if not retrieval_called or not bool(retrieval_diagnostics.get("vector_search_called")):
-        raise Exception("CRITICAL: retrieval not executed")
+    if not retrieval_called:
+        raise Exception("CRITICAL: Retrieval never executed")
+    if not bool(retrieval_diagnostics.get("vector_search_called")):
+        raise Exception("Vector search not executed")
 
     log_event(
         "RETRIEVAL_TIME_MS",

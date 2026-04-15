@@ -1,5 +1,7 @@
 import json
 
+from backend.config import config
+
 from .logging_utils import log_event
 from .vector_runtime import _timed_similarity_search_with_score
 

@@ -15,6 +15,17 @@ from .vector_store import (
 from backend.services.document_runtime_cache import invalidate_document_runtime_cache
 
 
+def _clear_cache_if_supported(cache_target):
+    cache_clear = getattr(cache_target, "cache_clear", None)
+    if callable(cache_clear):
+        cache_clear()
+        return
+
+    clear = getattr(cache_target, "clear", None)
+    if callable(clear):
+        clear()
+
+
 def bump_vector_cache_version():
     from .rag_retrieval_flow import _retrieve_documents_cached
 
@@ -24,13 +35,13 @@ def bump_vector_cache_version():
     clear_answer_cache()
     invalidate_document_runtime_cache()
     invalidate_vector_info_cache()
-    build_query_profile.cache_clear()
-    _retrieve_documents_cached.cache_clear()
-    get_policy_chunks.cache_clear()
-    get_vector_db.cache_clear()
-    get_retrieval_vector_db.cache_clear()
-    get_vector_documents_snapshot.cache_clear()
-    get_active_document_ids_snapshot.cache_clear()
-    get_vector_hierarchy_index.cache_clear()
-    get_vector_metadata_keys_snapshot.cache_clear()
-    get_vector_metadata_types_snapshot.cache_clear()
+    _clear_cache_if_supported(build_query_profile)
+    _clear_cache_if_supported(_retrieve_documents_cached)
+    _clear_cache_if_supported(get_policy_chunks)
+    _clear_cache_if_supported(get_vector_db)
+    _clear_cache_if_supported(get_retrieval_vector_db)
+    _clear_cache_if_supported(get_vector_documents_snapshot)
+    _clear_cache_if_supported(get_active_document_ids_snapshot)
+    _clear_cache_if_supported(get_vector_hierarchy_index)
+    _clear_cache_if_supported(get_vector_metadata_keys_snapshot)
+    _clear_cache_if_supported(get_vector_metadata_types_snapshot)
