@@ -1,12 +1,15 @@
+import logging
+
 from fastapi import HTTPException
 
 from backend.config import config
-from .filters import all_documents_filter, policy_filter, tier_filter_payload
+from .filters import tier_filter_payload
 from .logging_utils import log_event, log_pipeline_trace
 from .ranking import candidate_debug_payload, dedupe_vector_candidates, rank_candidate_matches
 from .retrieval_base import lexical_candidates, query_vector_store, unfiltered_vector_candidates
 from .vector_store import (
     FilteredVectorQueryError,
+    StrictFilterEnforcementError,
     _run_with_timeout,
     extract_filter_keys,
     extract_filter_types,
@@ -19,21 +22,57 @@ from .vector_store import (
     vector_collection_count,
 )
 
+logger = logging.getLogger(__name__)
 
-def vector_candidates(question: str, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
-    active_filter = tier_filter_payload("document", user_role, user_id, document_id)
-    company_filter = policy_filter(user_role)
-    available_filter = all_documents_filter(user_role, user_id)
-    filter_payload = available_filter
 
-    if scope == "my-document":
-        filter_payload = active_filter
+def _is_strict_scope(scope: str, document_id: str) -> bool:
+    """
+    Returns True when we MUST NOT fall back to a global/unfiltered search.
+    This is true when the user has selected a specific document.
+    """
+    return scope == "my-document" or bool(str(document_id or "").strip())
+
+
+def vector_candidates(question: str, tenant_id: str, scope: str, document_id: str = "", user_id: str = ""):
+    """
+    Run a vector search with strict document/tenant isolation.
+
+    Args:
+        question:    The user's query text.
+        tenant_id:   The tenant ID string (e.g. 'default') — used for Qdrant tenant isolation.
+                     CRITICAL: this must be tenant_id, NOT user_role.
+        scope:       'my-document' | 'company' | 'all'
+        document_id: The specific document ID to restrict retrieval to (for scope='my-document').
+        user_id:     The requesting user's ID string (for personal-document ownership filtering).
+
+    RULES:
+    - scope='my-document' or document_id set  → STRICT MODE: filter is mandatory, no fallback
+    - scope='company'                          → tenant-scoped filter, no global fallback
+    - scope='all'                              → tenant-scoped filter only
+    - NEVER run unfiltered queries (prevents cross-document/cross-tenant leakage)
+    """
+    normalized_document_id = str(document_id or "").strip()
+    strict_mode = _is_strict_scope(scope, normalized_document_id)
+
+    # Build the appropriate filter for the scope
+    if scope == "my-document" or normalized_document_id:
+        filter_payload = tier_filter_payload("document", tenant_id, user_id, normalized_document_id)
     elif scope == "company":
-        filter_payload = active_filter if document_id else company_filter
-    elif document_id:
-        filter_payload = active_filter
+        filter_payload = tier_filter_payload("company", tenant_id, user_id)
+    else:
+        filter_payload = tier_filter_payload("all", tenant_id, user_id)
 
-    requested_filter_payload = filter_payload
+
+    log_event(
+        "VECTOR_SEARCH_FILTER",
+        question=question[:200],
+        scope=scope,
+        document_id=normalized_document_id,
+        user_id=user_id,
+        filter_payload=filter_payload,
+        strict_mode=strict_mode,
+    )
+
     try:
         vector_db = get_retrieval_vector_db()
     except HTTPException as exc:
@@ -41,7 +80,7 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             "VECTOR_RESULTS_COUNT",
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
             count=0,
             detail=str(exc.detail),
@@ -49,8 +88,146 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
         return []
 
     collection_count = vector_collection_count(vector_db)
-    filter_keys = extract_filter_keys(requested_filter_payload)
-    filter_types = extract_filter_types(requested_filter_payload)
+    filter_keys = extract_filter_keys(filter_payload)
+    filter_types = extract_filter_types(filter_payload)
+
+    # --- STRICT MODE: fail fast with empty result, never run global search ---
+    if strict_mode:
+        if filter_payload is None:
+            log_event(
+                "STRICT_FILTER_ABORTED",
+                reason="no_filter_built",
+                scope=scope,
+                document_id=normalized_document_id,
+                question=question[:200],
+            )
+            return []
+
+        try:
+            raw_candidates = _run_with_timeout(
+                "vector_search_strict",
+                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
+                query_vector_store,
+                vector_db,
+                question,
+                k=config.TOP_K_CANDIDATES,
+                filter_payload=filter_payload,
+            )
+        except TimeoutError:
+            log_event(
+                "VECTOR_SEARCH_TIMEOUT",
+                question=question[:200],
+                scope=scope,
+                document_id=normalized_document_id,
+                user_id=user_id,
+                strict=True,
+            )
+            return []
+        except (StrictFilterEnforcementError, FilteredVectorQueryError) as exc:
+            log_event(
+                "STRICT_FILTER_FAILED",
+                question=question[:200],
+                scope=scope,
+                document_id=normalized_document_id,
+                user_id=user_id,
+                detail=str(exc),
+            )
+            return []
+        except Exception as exc:
+            log_event(
+                "VECTOR_FILTER_ERROR",
+                question=question[:200],
+                scope=scope,
+                document_id=normalized_document_id,
+                user_id=user_id,
+                detail=str(exc),
+                strict=True,
+            )
+            return []
+
+        raw_count = len(raw_candidates)
+        log_event(
+            "RETRIEVAL_PIPELINE_STAGE",
+            stage_name="vector_search_strict",
+            input_count=1,
+            output_count=raw_count,
+            question=question[:200],
+            scope=scope,
+            document_id=normalized_document_id,
+            user_id=user_id,
+        )
+
+        if raw_count == 0:
+            log_event(
+                "STRICT_SEARCH_EMPTY",
+                question=question[:200],
+                scope=scope,
+                document_id=normalized_document_id,
+                user_id=user_id,
+                filter_payload=filter_payload,
+                collection_count=collection_count,
+            )
+            return []
+
+        # Post-filter: enforce document_id match in memory (defense in depth)
+        if normalized_document_id:
+            raw_candidates = [
+                (doc, score)
+                for doc, score in raw_candidates
+                if str((doc.metadata or {}).get("document_id") or "").strip() == normalized_document_id
+            ]
+            if len(raw_candidates) < raw_count:
+                log_event(
+                    "STRICT_POST_FILTER",
+                    question=question[:200],
+                    document_id=normalized_document_id,
+                    before=raw_count,
+                    after=len(raw_candidates),
+                )
+
+        # Post-filter: enforce user ownership for personal (user_upload) documents.
+        # An employee must only receive chunks they personally uploaded —
+        # even if document_id is correct, deny if uploaded_by != user_id.
+        # Management (admin/hr) pass empty user_id and bypass this check.
+        normalized_user_id = str(user_id or "").strip()
+        if normalized_user_id:
+            before_ownership = len(raw_candidates)
+            raw_candidates = [
+                (doc, score)
+                for doc, score in raw_candidates
+                if (
+                    # Allow policy/non-user-upload chunks through (they're company-wide)
+                    str((doc.metadata or {}).get("document_scope") or (doc.metadata or {}).get("scope") or (doc.metadata or {}).get("document_type") or "").strip().lower() != "user_upload"
+                    or str((doc.metadata or {}).get("uploaded_by") or (doc.metadata or {}).get("user_id") or "").strip() == normalized_user_id
+                )
+            ]
+            if len(raw_candidates) < before_ownership:
+                log_event(
+                    "OWNERSHIP_POST_FILTER",
+                    question=question[:200],
+                    document_id=normalized_document_id,
+                    user_id=normalized_user_id,
+                    before=before_ownership,
+                    after=len(raw_candidates),
+                )
+
+        ranked_candidates = rank_candidate_matches(question, raw_candidates, strict_scope=True)
+        log_event(
+            "VECTOR_RESULTS_COUNT",
+            question=question[:200],
+            scope=scope,
+            document_id=normalized_document_id,
+            user_id=user_id,
+            count=len(ranked_candidates),
+            retrieved_document_ids=[
+                str((doc.metadata or {}).get("document_id") or "") for doc, _ in ranked_candidates
+            ],
+        )
+        return ranked_candidates[:config.TOP_K_RESULTS]
+
+    # --- NORMAL MODE: tenant-scoped, no global fallback ---
+    # Per-request flag — never mutates process-wide config.VECTOR_FILTERS_BROKEN
+    _filters_broken_this_request = False
     available_metadata_keys = None
     available_metadata_types = None
 
@@ -66,216 +243,23 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             available_metadata_types = dict(get_vector_metadata_types_snapshot())
         return available_metadata_types
 
-    def retry_without_filters(reason: str, *, detail: str = "", raw_count: int = 0):
-        try:
-            fallback_candidates = _run_with_timeout(
-                "vector_search_unfiltered",
-                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-                unfiltered_vector_candidates,
-                vector_db,
-                question,
-                user_role,
-                scope,
-                document_id,
-                user_id,
-            )
-        except TimeoutError:
-            log_event(
-                "vector_filter_fallback_timeout",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                reason=reason,
-                raw_count=raw_count,
-                collection_count=collection_count,
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                filter_types=filter_types,
-            )
-            return []
-        except Exception as exc:
-            log_event(
-                "vector_filter_fallback_failed",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                reason=reason,
-                raw_count=raw_count,
-                collection_count=collection_count,
-                detail=str(exc),
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                available_metadata_keys=resolved_metadata_keys(),
-                available_metadata_types=resolved_metadata_types(),
-            )
-            return []
-
-        try:
-            scoped_fallback_candidates = filter_vector_results(
-                fallback_candidates,
-                user_role,
-                scope,
-                document_id,
-                user_id,
-            )
-        except Exception as exc:
-            log_event(
-                "vector_filter_runtime_failure",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                detail=str(exc),
-            )
-            scoped_fallback_candidates = list(fallback_candidates)
-
-        if fallback_candidates and scoped_fallback_candidates:
-            fallback_candidates = scoped_fallback_candidates
-        elif fallback_candidates and not scoped_fallback_candidates and not str(document_id or "").strip():
-            fallback_candidates = list(fallback_candidates)
-        else:
-            fallback_candidates = list(scoped_fallback_candidates)
-
-        ranked_fallback_candidates = rank_candidate_matches(
-            question,
-            fallback_candidates,
-            strict_scope=(scope == "my-document"),
-        )
-        if ranked_fallback_candidates:
-            log_event(
-                "vector_filter_fallback_used",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                reason=reason,
-                raw_count=raw_count,
-                count=len(ranked_fallback_candidates),
-                collection_count=collection_count,
-                detail=detail,
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                filter_types=filter_types,
-                available_metadata_keys=resolved_metadata_keys(),
-                available_metadata_types=resolved_metadata_types(),
-            )
-            return ranked_fallback_candidates[:config.TOP_K_RESULTS]
-
-        if fallback_candidates:
-            log_event(
-                "vector_filter_fallback_raw_used",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                reason=reason,
-                raw_count=raw_count,
-                count=len(fallback_candidates),
-                collection_count=collection_count,
-                detail=detail,
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                filter_types=filter_types,
-            )
-            return list(fallback_candidates)[:config.TOP_K_RESULTS]
-
-        if collection_count > 0:
-            log_event(
-                "vector_query_zero_with_nonempty_collection",
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                reason=reason,
-                raw_count=raw_count,
-                collection_count=collection_count,
-                detail=detail,
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                filter_types=filter_types,
-                available_metadata_keys=resolved_metadata_keys(),
-                available_metadata_types=resolved_metadata_types(),
-            )
-
-            try:
-                lexical_fallback = lexical_candidates(question, user_role, scope, document_id, user_id)
-            except Exception as exc:
-                log_event(
-                    "vector_snapshot_lexical_failure",
-                    question=question[:200],
-                    scope=scope,
-                    document_id=document_id,
-                    user_id=user_id,
-                    reason=reason,
-                    raw_count=raw_count,
-                    collection_count=collection_count,
-                    detail=str(exc),
-                )
-                lexical_fallback = []
-
-            if lexical_fallback:
-                log_event(
-                    "vector_filter_snapshot_fallback_used",
-                    question=question[:200],
-                    scope=scope,
-                    document_id=document_id,
-                    user_id=user_id,
-                    reason=reason,
-                    raw_count=raw_count,
-                    count=len(lexical_fallback),
-                    collection_count=collection_count,
-                    strategy="lexical-snapshot",
-                    lexical_count=len(lexical_fallback),
-                    safe_default_count=0,
-                    detail=detail,
-                    filter_payload=filter_payload,
-                    filter_keys=filter_keys,
-                    filter_types=filter_types,
-                )
-                return [(document, None) for document in lexical_fallback][:config.TOP_K_RESULTS]
-
-            safe_default_fallback = safe_default_documents(user_role, scope, document_id, user_id)
-            if safe_default_fallback:
-                log_event(
-                    "vector_filter_snapshot_fallback_used",
-                    question=question[:200],
-                    scope=scope,
-                    document_id=document_id,
-                    user_id=user_id,
-                    reason=reason,
-                    raw_count=raw_count,
-                    count=len(safe_default_fallback),
-                    collection_count=collection_count,
-                    strategy="safe-default-snapshot",
-                    lexical_count=0,
-                    safe_default_count=len(safe_default_fallback),
-                    detail=detail,
-                    filter_payload=filter_payload,
-                    filter_keys=filter_keys,
-                    filter_types=filter_types,
-                )
-                return [(document, None) for document in safe_default_fallback][:config.TOP_K_RESULTS]
-
-        return []
-
-    filter_retry_used = False
-    filter_failed = False
-    if requested_filter_payload and config.VECTOR_FILTERS_BROKEN:
+    # If filters are globally broken (process-level flag), log and return empty
+    if filter_payload and (config.VECTOR_FILTERS_BROKEN or _filters_broken_this_request):
         log_event(
             "FILTER_STATUS",
-            status="failed",
+            status="aborted_filters_broken",
             requested_k=config.TOP_K_CANDIDATES,
-            detail="filters-marked-broken",
-            filter_payload=requested_filter_payload,
+            filter_payload=filter_payload,
             filter_keys=filter_keys,
             filter_types=filter_types,
         )
-        filter_payload = None
-        filter_failed = True
-    else:
-        filter_payload = requested_filter_payload
+        # Try lexical fallback within tenant scope
+        try:
+            lexical_fallback = lexical_candidates(question, tenant_id, scope, normalized_document_id, user_id)
+        except Exception:
+            lexical_fallback = []
+        return [(doc, None) for doc in lexical_fallback[:config.TOP_K_RESULTS]]
+
     try:
         raw_candidates = _run_with_timeout(
             "vector_search",
@@ -291,231 +275,163 @@ def vector_candidates(question: str, user_role: str, scope: str, document_id: st
             "VECTOR_RESULTS_COUNT",
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
             count=0,
             collection_count=collection_count,
             timeout_seconds=config.VECTOR_SEARCH_TIMEOUT_SECONDS,
             detail="timeout",
         )
-        return retry_without_filters("vector-timeout", detail="primary_timeout")
+        return []
+    except (StrictFilterEnforcementError, FilteredVectorQueryError) as exc:
+        log_event(
+            "FILTER_STATUS",
+            status="failed_no_fallback",
+            detail=str(exc),
+            filter_payload=filter_payload,
+            filter_keys=filter_keys,
+        )
+        # Per-request flag only — do NOT mutate global config
+        _filters_broken_this_request = True
+        return []
     except Exception as exc:
-        filter_failed = True
-        if filter_payload:
-            event_name = "vector_filter_lookup_error" if is_vector_id_lookup_error(exc) else "vector_filter_query_error"
-            if event_name == "vector_filter_lookup_error":
-                config.VECTOR_FILTERS_BROKEN = True
-
-            log_event(
-                event_name,
-                question=question[:200],
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                collection_count=collection_count,
-                detail=str(exc),
-                filter_payload=filter_payload,
-                filter_keys=filter_keys,
-                filter_types=filter_types,
-                available_metadata_keys=resolved_metadata_keys(),
-                available_metadata_types=resolved_metadata_types(),
-            )
-            if isinstance(exc, FilteredVectorQueryError):
-                return retry_without_filters("filtered-query-error", detail=str(exc))
-            return retry_without_filters("filtered-query-error", detail=str(exc))
+        filter_failed = bool(filter_payload)
+        event_name = "vector_filter_lookup_error" if is_vector_id_lookup_error(exc) else "vector_filter_query_error"
+        if event_name == "vector_filter_lookup_error":
+            # Per-request only — do NOT set the permanent process flag
+            _filters_broken_this_request = True
 
         log_event(
-            "VECTOR_RESULTS_COUNT",
+            event_name,
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
-            count=0,
             collection_count=collection_count,
             detail=str(exc),
+            filter_payload=filter_payload,
+            filter_keys=filter_keys,
+            filter_types=filter_types,
+            available_metadata_keys=resolved_metadata_keys(),
         )
-        return retry_without_filters("vector-query-error", detail=str(exc))
+        return []
 
     raw_count = len(raw_candidates)
-    if filter_payload and raw_count == 0:
-        try:
-            raw_candidates = _run_with_timeout(
-                "vector_search_unfiltered_retry",
-                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-                query_vector_store,
-                vector_db,
-                question,
-                k=config.TOP_K_CANDIDATES,
-                filter_payload=None,
-            )
-            raw_count = len(raw_candidates)
-            filter_retry_used = True
-            log_event(
-                "FILTER_STATUS",
-                status="retry_unfiltered",
-                requested_k=config.TOP_K_CANDIDATES,
-                filter_payload=filter_payload,
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-            )
-        except Exception as exc:
-            log_event(
-                "FILTER_STATUS",
-                status="retry_unfiltered_failed",
-                requested_k=config.TOP_K_CANDIDATES,
-                filter_payload=filter_payload,
-                scope=scope,
-                document_id=document_id,
-                user_id=user_id,
-                detail=str(exc),
-            )
-            filter_failed = True
 
     log_event(
         "RETRIEVAL_PIPELINE_STAGE",
         stage_name="vector_search",
         input_count=1,
         output_count=raw_count,
-        removed_reason="vector_query",
         question=question[:200],
         scope=scope,
-        document_id=document_id,
+        document_id=normalized_document_id,
         user_id=user_id,
-        drop_point=bool(int(1) > 0 and int(raw_count) == 0),
     )
     log_pipeline_trace(
         stage="vector_search",
         input_count=1,
         output_count=raw_count,
         scope=scope,
-        document_id=document_id,
+        document_id=normalized_document_id,
         user_id=user_id,
         candidates=candidate_debug_payload(raw_candidates),
     )
+
     try:
-        filtered_candidates = filter_vector_results(raw_candidates, user_role, scope, document_id, user_id)
+        # FIX: pass tenant_id (not the undefined user_role variable)
+        filtered_candidates = filter_vector_results(raw_candidates, tenant_id, scope, normalized_document_id, user_id)
     except Exception as exc:
         log_event(
             "vector_filter_runtime_failure",
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
             detail=str(exc),
         )
-        filter_failed = True
         filtered_candidates = list(raw_candidates)
-    else:
-        if filter_failed or filter_retry_used:
-            filter_retry_used = True
-        if raw_count > 0 and not filtered_candidates and not str(document_id or "").strip():
-            filtered_candidates = list(raw_candidates)
-            filter_retry_used = True
 
     log_event(
         "RETRIEVAL_PIPELINE_STAGE",
         stage_name="filtering",
         input_count=raw_count,
         output_count=len(filtered_candidates),
-        removed_reason="scope_filter_bypassed" if (filter_failed or filter_retry_used) else "scope_filter",
         question=question[:200],
         scope=scope,
-        document_id=document_id,
+        document_id=normalized_document_id,
         user_id=user_id,
-        drop_point=bool(int(raw_count) > 0 and int(len(filtered_candidates)) == 0),
     )
     log_pipeline_trace(
         stage="filtering",
         input_count=raw_count,
         output_count=len(filtered_candidates),
         scope=scope,
-        document_id=document_id,
+        document_id=normalized_document_id,
         user_id=user_id,
         candidates=candidate_debug_payload(filtered_candidates),
     )
-    if raw_count > 0 and not filtered_candidates and not str(document_id or "").strip():
-        log_event(
-            "DATA_LOSS_GUARD",
-            stage="filtering",
-            input_count=raw_count,
-            output_count=0,
-            question=question[:200],
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            detail="vector_filter_empty",
-        )
-        filtered_candidates = list(raw_candidates)
-    if raw_count > 0 and not filtered_candidates:
-        return retry_without_filters("filtered-scope-empty", raw_count=raw_count)
-    ranked_candidates = rank_candidate_matches(question, filtered_candidates, strict_scope=(scope == "my-document"))
 
-    if raw_count > 0 and not ranked_candidates:
+    # If filtered to empty, use lexical fallback within same scope — NOT global search
+    if raw_count > 0 and not filtered_candidates:
         log_event(
-            "vector_filter_mismatch",
+            "FILTER_RESULT_EMPTY",
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
-            collection_count=collection_count,
             raw_count=raw_count,
-            filter_payload=filter_payload,
-            filter_keys=filter_keys,
-            filter_types=filter_types,
-            available_metadata_keys=resolved_metadata_keys(),
-            available_metadata_types=resolved_metadata_types(),
-            raw_candidates=candidate_debug_payload(raw_candidates),
         )
+        try:
+            # FIX: pass tenant_id (not the undefined user_role variable)
+            lexical_fallback = lexical_candidates(question, tenant_id, scope, normalized_document_id, user_id)
+            if lexical_fallback:
+                log_event(
+                    "LEXICAL_FALLBACK_USED",
+                    question=question[:200],
+                    scope=scope,
+                    document_id=normalized_document_id,
+                    count=len(lexical_fallback),
+                )
+                return [(doc, None) for doc in lexical_fallback[:config.TOP_K_RESULTS]]
+        except Exception:
+            pass
+        return []
+
+    ranked_candidates = rank_candidate_matches(question, filtered_candidates, strict_scope=(scope == "my-document"))
 
     if raw_count > 0 and not ranked_candidates:
         log_event(
             "VECTOR_RANKING_FALLBACK",
             question=question[:200],
             scope=scope,
-            document_id=document_id,
+            document_id=normalized_document_id,
             user_id=user_id,
             raw_count=raw_count,
             reason="ranking_removed_all_candidates",
         )
         ranked_candidates = dedupe_vector_candidates(filtered_candidates or raw_candidates)
 
-    if filter_payload and collection_count > 0 and not ranked_candidates:
-        log_event(
-            "FILTER_STATUS",
-            status="failed",
-            requested_k=config.TOP_K_CANDIDATES,
-            detail="filtered-empty" if raw_count == 0 else "filtered-mismatch",
-            filter_payload=filter_payload,
-            filter_keys=filter_keys,
-            filter_types=filter_types,
-        )
-        return retry_without_filters("filtered-empty" if raw_count == 0 else "filtered-mismatch", raw_count=raw_count)
-
     log_pipeline_trace(
         stage="ranking",
         input_count=len(filtered_candidates),
         output_count=len(ranked_candidates),
         scope=scope,
-        document_id=document_id,
+        document_id=normalized_document_id,
         user_id=user_id,
         candidates=candidate_debug_payload(ranked_candidates),
     )
 
-    if raw_count > 0 and not ranked_candidates:
-        log_event(
-            "DATA_LOSS_GUARD",
-            stage="ranking",
-            input_count=raw_count,
-            output_count=0,
-            question=question[:200],
-            scope=scope,
-            document_id=document_id,
-            user_id=user_id,
-            detail="vector_ranking_empty",
-        )
-        ranked_candidates = dedupe_vector_candidates(filtered_candidates or raw_candidates) or list(filtered_candidates or raw_candidates)
-    if raw_count > 0 and not ranked_candidates:
-        raise RuntimeError("DATA LOSS DETECTED IN PIPELINE")
+    log_event(
+        "VECTOR_RESULTS_COUNT",
+        question=question[:200],
+        scope=scope,
+        document_id=normalized_document_id,
+        user_id=user_id,
+        count=len(ranked_candidates),
+        retrieved_document_ids=[
+            str((doc.metadata or {}).get("document_id") or "") for doc, _ in ranked_candidates
+        ],
+    )
 
     return ranked_candidates[:config.TOP_K_RESULTS]

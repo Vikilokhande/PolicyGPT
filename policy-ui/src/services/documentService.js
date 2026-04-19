@@ -84,7 +84,7 @@ export function getDocumentModeLabel(document) {
 export function normalizeBackendDocumentId(value) {
   const normalized = Number(value);
 
-  if (!Number.isFinite(normalized) || Number.isNaN(normalized)) {
+  if (!Number.isFinite(normalized) || Number.isNaN(normalized) || normalized <= 0) {
     return null;
   }
 
@@ -95,7 +95,9 @@ export function createUploadRecord(file, response, mode = "employee", documentMo
   const now = new Date().toISOString();
   const displayName = response?.filename || file?.name || "document.pdf";
   const storedFileName = response?.stored_filename || displayName;
-  const backendDocumentId = normalizeBackendDocumentId(response?.document_id);
+  const backendDocumentId = normalizeBackendDocumentId(
+    response?.document_id ?? response?.id ?? response?.backendDocumentId
+  );
   const presentation = getDocumentModePresentation(
     response?.document_mode || response?.document_type || documentMode,
     mode
@@ -128,7 +130,9 @@ export function normalizeDocumentRecord(document) {
   }
 
   const presentation = getDocumentModePresentation(document.document_mode || document.document_type);
-  const backendDocumentId = normalizeBackendDocumentId(document.document_id);
+  const backendDocumentId = normalizeBackendDocumentId(
+    document.document_id ?? document.id ?? document.backendDocumentId
+  );
 
   return {
     id: backendDocumentId,
@@ -161,9 +165,21 @@ export async function getDocuments(token) {
     .filter(Boolean);
 }
 
+function requireBackendDocumentId(documentId) {
+  const normalizedDocumentId = normalizeBackendDocumentId(documentId);
+
+  if (normalizedDocumentId === null || normalizedDocumentId <= 0) {
+    throw new Error("Invalid document ID.");
+  }
+
+  return normalizedDocumentId;
+}
+
 export async function deleteDocumentRecord(documentId, token) {
+  const normalizedDocumentId = requireBackendDocumentId(documentId);
   const response = await API.post("/documents/delete", {
-    document_id: Number(documentId),
+    document_id: normalizedDocumentId,
+    id: normalizedDocumentId,
   }, {
     headers: getAuthHeaders(token),
   });
@@ -175,8 +191,10 @@ export async function deleteDocumentRecord(documentId, token) {
 }
 
 export async function reindexDocumentRecord(documentId, token) {
+  const normalizedDocumentId = requireBackendDocumentId(documentId);
   const response = await API.post("/documents/reindex", {
-    document_id: Number(documentId),
+    document_id: normalizedDocumentId,
+    id: normalizedDocumentId,
   }, {
     headers: getAuthHeaders(token),
   });
@@ -188,8 +206,9 @@ export async function reindexDocumentRecord(documentId, token) {
 }
 
 export async function updateDocumentRecordFile(documentId, file, token) {
+  const normalizedDocumentId = requireBackendDocumentId(documentId);
   const formData = new FormData();
-  formData.append("document_id", Number(documentId));
+  formData.append("document_id", String(normalizedDocumentId));
   formData.append("file", file);
 
   const response = await API.post("/documents/update", formData, {
@@ -209,6 +228,7 @@ export async function uploadDocumentWithProgress({
   file,
   mode = "employee",
   documentMode,
+  visibility = "private",  // "private" (personal) | "company" (admin only)
   onProgress,
   onStageChange,
   retries = 1,
@@ -217,6 +237,7 @@ export async function uploadDocumentWithProgress({
   const formData = new FormData();
   formData.append("file", file);
   formData.append("document_mode", normalizeDocumentMode(documentMode, mode));
+  formData.append("visibility", visibility === "company" ? "company" : "private");
   let stageTimers = [];
 
   const setStage = (stage, progress) => {

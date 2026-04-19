@@ -1,31 +1,115 @@
 :root {
   color-scheme: dark;
+
+  /* ─── Spacing scale ─────────────────────────────────── */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 18px;
   --space-6: 24px;
+  --space-7: 28px;
   --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ─── Border radii ───────────────────────────────────── */
+  --radius-xs: 6px;
   --radius-sm: 10px;
   --radius-md: 14px;
   --radius-lg: 18px;
-  --radius-xl: 32px;
-  --border: rgba(148, 163, 184, 0.18);
-  --border-strong: rgba(148, 163, 184, 0.28);
+  --radius-xl: 24px;
+  --radius-2xl: 32px;
+  --radius-full: 999px;
+
+  /* ─── Brand colors ───────────────────────────────────── */
+  --blue: #4f8cff;
+  --blue-dim: rgba(79, 140, 255, 0.12);
+  --blue-mid: rgba(79, 140, 255, 0.24);
+  --teal: #26c6c3;
+  --teal-dim: rgba(38, 198, 195, 0.12);
+  --purple: #7c6bff;
+  --purple-dim: rgba(124, 107, 255, 0.12);
+  --danger: #ff6b7d;
+  --danger-dim: rgba(255, 107, 125, 0.12);
+
+  /* ─── Semantic colors ────────────────────────────────── */
+  --color-success: #10b981;
+  --color-success-dim: rgba(16, 185, 129, 0.12);
+  --color-success-text: #6ee7b7;
+  --color-warning: #f59e0b;
+  --color-warning-dim: rgba(245, 158, 11, 0.12);
+  --color-warning-text: #fcd34d;
+  --color-error: #ef4444;
+  --color-error-dim: rgba(239, 68, 68, 0.12);
+  --color-error-text: #fca5a5;
+  --color-info: #38bdf8;
+  --color-info-dim: rgba(56, 189, 248, 0.12);
+
+  /* ─── Gray scale (9-step) ────────────────────────────── */
+  --gray-50:  rgba(248, 250, 252, 0.06);
+  --gray-100: rgba(241, 245, 249, 0.08);
+  --gray-200: rgba(226, 232, 240, 0.10);
+  --gray-300: rgba(203, 213, 225, 0.14);
+  --gray-400: rgba(148, 163, 184, 0.22);
+  --gray-500: rgba(100, 116, 139, 0.32);
+  --gray-600: rgba(71,  85, 105, 0.42);
+  --gray-700: rgba(51,  65,  85, 0.54);
+  --gray-800: rgba(30,  41,  59, 0.72);
+  --gray-900: rgba(15,  23,  42, 0.92);
+
+  /* ─── Surface / background levels ───────────────────── */
   --bg: #06101d;
   --bg-soft: #091527;
+  --bg-primary: #06101d;
+  --bg-secondary: #091527;
+  --bg-elevated: #0d1f36;
+  --bg-overlay: rgba(4, 10, 22, 0.88);
   --panel: rgba(8, 16, 30, 0.78);
   --panel-strong: rgba(7, 14, 28, 0.92);
-  --panel-soft: rgba(11, 20, 38, 0.7);
+  --panel-soft: rgba(11, 20, 38, 0.70);
+
+  /* ─── Text ───────────────────────────────────────────── */
   --text: #eef4ff;
   --text-muted: #97a7c4;
-  --blue: #4f8cff;
-  --teal: #26c6c3;
-  --purple: #7c6bff;
-  --danger: #ff6b7d;
+  --text-secondary: #7a8fb0;
+  --text-tertiary: #556580;
+
+  /* ─── Borders ────────────────────────────────────────── */
+  --border: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --border-subtle: rgba(148, 163, 184, 0.10);
+
+  /* ─── Shadows ────────────────────────────────────────── */
   --shadow: 0 24px 60px rgba(2, 8, 20, 0.38);
   --shadow-soft: 0 16px 36px rgba(2, 8, 20, 0.26);
-  --font-sans: "Segoe UI", "Aptos", sans-serif;
-  --font-mono: "Cascadia Code", Consolas, monospace;
+  --shadow-sm: 0 4px 14px rgba(2, 8, 20, 0.22);
+  --shadow-glow-blue: 0 0 24px rgba(79, 140, 255, 0.28);
+  --shadow-glow-teal: 0 0 24px rgba(38, 198, 195, 0.24);
+
+  /* ─── Typography ─────────────────────────────────────── */
+  --font-sans: 'Inter', 'Segoe UI', 'Aptos', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, 'Courier New', monospace;
+  --font-size-xs:   11px;
+  --font-size-sm:   13px;
+  --font-size-base: 15px;
+  --font-size-md:   16px;
+  --font-size-lg:   18px;
+  --font-size-xl:   20px;
+  --font-size-2xl:  24px;
+  --font-size-3xl:  30px;
+  --font-size-4xl:  36px;
+  --line-height-tight:  1.25;
+  --line-height-snug:   1.35;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.65;
+
+  /* ─── Transitions ────────────────────────────────────── */
+  --transition-fast: 0.12s ease;
+  --transition-base: 0.2s ease;
+  --transition-slow: 0.32s ease;
+
+  /* ─── Sidebar widths ─────────────────────────────────── */
+  --sidebar-width: 264px;
+  --sidebar-collapsed-width: 72px;
 }

@@ -26,15 +26,30 @@ def domain_filter(document, profile):
     normalized_name = re.sub(r"[^a-z0-9]+", " ", source_name).strip()
     source_terms = set(normalized_name.split())
 
+    # Also pull keywords from page_content if source_name is missing (e.g. old Qdrant data)
+    page_text = str(getattr(document, "page_content", "") or "").lower()
+    has_source = bool(normalized_name)
+
     if profile.get("domain_hint") == "leave_policy":
-        return "leave" in normalized_name
+        # Check source name first, then fall back to page content
+        if has_source:
+            return "leave" in normalized_name
+        # source_name is empty: accept if page content clearly is about leave
+        return "leave" in page_text
 
     if profile.get("domain_hint") == "security_policy":
+        if has_source:
+            return (
+                "security" in normalized_name
+                or "it" in source_terms
+                or "technology" in source_terms
+                or "password" in source_terms
+            )
+        # source_name is empty: accept if page content clearly is about security
         return (
-            "security" in normalized_name
-            or "it" in source_terms
-            or "technology" in source_terms
-            or "password" in source_terms
+            "security" in page_text
+            or "password" in page_text
+            or "authentication" in page_text
         )
 
     return True

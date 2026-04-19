@@ -34,7 +34,7 @@ RETRIEVAL_RESULT_CACHE = TTLRuntimeCache(
 
 def _normalized_query_scope(scope: str) -> str:
     normalized_scope = str(scope or "all").strip().lower()
-    return normalized_scope if normalized_scope in {"all", "company", "my-document"} else "all"
+    return normalized_scope if normalized_scope in {"all", "company", "my-document", "personal", "hybrid"} else "all"
 
 
 def invalidate_vector_integrity_cache():
@@ -97,7 +97,9 @@ def retrieve_documents(
     user_id: str = "",
     *,
     include_diagnostics: bool = False,
+    tenant_id: str = "default",
 ):
+    normalized_user_role = normalize_role(user_role)
     requested_scope = _normalized_query_scope(scope)
     requested_document_id = normalize_document_id(document_id)
     requested_user_id = normalize_document_id(user_id)
@@ -120,7 +122,7 @@ def retrieve_documents(
         scope=requested_scope,
         document_id=requested_document_id,
         user_id=requested_user_id,
-        user_role=user_role,
+        user_role=normalized_user_role,
     )
     cached_payload = RETRIEVAL_RESULT_CACHE.get(cache_key)
     cached_documents = None
@@ -134,11 +136,12 @@ def retrieve_documents(
 
     documents, service_diagnostics = _service_retrieve_documents(
         question,
-        user_role,
+        normalized_user_role,
         scope=requested_scope,
         document_id=requested_document_id,
         user_id=requested_user_id,
         include_diagnostics=True,
+        tenant_id=str(tenant_id or "default").strip() or "default",
     )
     documents = list(documents)
     diagnostics = _retrieval_diagnostics_for_documents(documents, service_diagnostics)

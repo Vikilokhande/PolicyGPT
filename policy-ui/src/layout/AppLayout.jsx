@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import Sidebar from "./Sidebar";
 import EmployeeChat from "../pages/EmployeeChat";
+import CommandPalette from "../ui/CommandPalette";
+import KeyboardShortcutsPanel from "../ui/KeyboardShortcutsPanel";
 import {
   appendMessages,
   createChatMessage,
@@ -77,6 +79,8 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
     () => localStorage.getItem(SIDEBAR_STORAGE_KEY) === "true"
   );
   const [activeSection, setActiveSection] = useState(initialSection);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
     if (!user) {
@@ -115,6 +119,28 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
   useEffect(() => {
     localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K = palette, ? = shortcuts help
+  useEffect(() => {
+    function handleGlobalKey(event) {
+      const tag = document.activeElement?.tagName;
+      const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
+      if ((event.metaKey || event.ctrlKey) && event.key === "k") {
+        event.preventDefault();
+        setPaletteOpen((o) => !o);
+        return;
+      }
+
+      if (event.key === "?" && !isTyping) {
+        event.preventDefault();
+        setShortcutsOpen((o) => !o);
+      }
+    }
+
+    document.addEventListener("keydown", handleGlobalKey);
+    return () => document.removeEventListener("keydown", handleGlobalKey);
+  }, []);
 
   useEffect(() => {
     if (!user) {
@@ -394,6 +420,8 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
       searchValue={globalSearch}
       onSearchChange={setGlobalSearch}
       user={user}
+      activeSection={activeSection}
+      onOpenCommandPalette={() => setPaletteOpen(true)}
     />
   );
 
@@ -647,6 +675,23 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
       </main>
 
       <ToastStack toasts={toasts} />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={(sectionId) => {
+          setActiveSection(sectionId);
+
+          if (portal === "admin" && adminSectionPaths[sectionId]) {
+            navigate(adminSectionPaths[sectionId]);
+          }
+        }}
+      />
+
+      <KeyboardShortcutsPanel
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   );
 }

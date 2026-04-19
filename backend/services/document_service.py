@@ -379,7 +379,8 @@ def sync_embedding_results(chunk_counts: dict[str, int], failed_filenames: set[s
                 document.embedding_status = DOCUMENT_STATUS_ACTIVE
                 document.chunk_count = chunk_counts.get(document.filename, 0)
                 if not document.vector_collection:
-                    document.vector_collection = "docktalk_assistant"
+                    import os as _os
+                    document.vector_collection = _os.getenv("QDRANT_COLLECTION_NAME", "documents")
 
             session.commit()
             refresh_document_runtime_cache()

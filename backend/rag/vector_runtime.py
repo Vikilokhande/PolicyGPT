@@ -1,11 +1,13 @@
 import os
 import shutil
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import HTTPException
-from langchain_chroma import Chroma
+from qdrant_client import QdrantClient
+from qdrant_client.models import VectorParams, Distance
 from langchain_community.embeddings import HuggingFaceEmbeddings
 
 from backend.services.document_runtime_cache import get_active_document_ids_cache
@@ -17,6 +19,36 @@ from .normalization import normalize_document_id
 from .vector_adapter import get_vector_store_adapter
 
 _VECTOR_INFO_CACHE = {"expires_at": 0.0, "value": None}
+
+# ── TTL-based Qdrant client pool ────────────────────────────────────────────
+# We deliberately do NOT use @lru_cache on QdrantClient objects.
+# A dead client (WinError 10054 etc.) would be cached forever by lru_cache,
+# causing every subsequent call to fail.  Instead we keep a dict with a TTL
+# and re-create the client on expiry or connection error.
+_CLIENT_POOL: dict[str, dict] = {}  # key → {"client": ..., "expires_at": ...}
+_CLIENT_POOL_LOCK = threading.RLock()
+_CLIENT_TTL_S: float = float(os.getenv("QDRANT_CLIENT_TTL_S", "30"))
+
+
+def _get_pooled_client(key: str) -> QdrantClient:
+    """Return a live QdrantClient, recreating it if TTL has expired."""
+    now = time.monotonic()
+    with _CLIENT_POOL_LOCK:
+        entry = _CLIENT_POOL.get(key)
+        if entry is not None and entry["expires_at"] > now:
+            return entry["client"]
+        client = QdrantClient(
+            url=os.getenv("QDRANT_URL"),
+            api_key=os.getenv("QDRANT_API_KEY"),
+            timeout=30,
+        )
+        _CLIENT_POOL[key] = {"client": client, "expires_at": now + _CLIENT_TTL_S}
+        return client
+
+
+def _invalidate_pooled_client(key: str) -> None:
+    with _CLIENT_POOL_LOCK:
+        _CLIENT_POOL.pop(key, None)
 
 
 def invalidate_vector_info_cache():
@@ -45,7 +77,7 @@ def _run_with_timeout(operation: str, timeout_seconds: float, callback, *args, *
         raise
 
 
-def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, filter_payload=None):
+def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, filter_payload=None, allow_unfiltered: bool = False):
     if vector_db is None:
         log_event(
             "VECTOR_DB_CALLED",
@@ -56,68 +88,35 @@ def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, fil
         )
         raise RuntimeError("Vector search not executed")
 
-    vector_adapter = get_vector_store_adapter(vector_db)
-    embedding_function = getattr(vector_db, "_embedding_function", None)
-    collection = getattr(vector_db, "_collection", None)
+    # FIX: get_vector_store_adapter() takes 0 args — it creates its own Qdrant client.
+    # Passing vector_db was a Chroma-era artifact (TypeError crash on every search).
+    vector_adapter = get_vector_store_adapter()
 
-    if embedding_function is None or collection is None or not hasattr(embedding_function, "embed_query"):
-        log_event(
-            "VECTOR_DB_CALLED",
-            query=question[:200],
-            requested_k=k,
-            filtered=bool(filter_payload),
-            mode="adapter-fallback",
-        )
-        log_event("EMBEDDING_STARTED", query=question[:200], filtered=bool(filter_payload), mode="adapter-fallback")
-        log_event("VECTOR_SEARCH_STARTED", query=question[:200], requested_k=k, filtered=bool(filter_payload), mode="adapter-fallback")
-        chroma_started = time.perf_counter()
-        results = vector_adapter.similarity_search_with_score(question, k=k, filter_payload=filter_payload)
-        log_event(
-            "CHROMA_QUERY_TIME",
-            elapsed_ms=round((time.perf_counter() - chroma_started) * 1000, 2),
-            requested_k=k,
-            filtered=bool(filter_payload),
-            fallback_driver="langchain-wrapper",
-        )
-        log_pipeline_trace(
-            stage="vector_query",
-            input_count=1,
-            output_count=len(results or []),
-            filtered=bool(filter_payload),
-            requested_k=k,
-            mode="adapter-fallback",
-        )
-        if results is None:
-            raise RuntimeError("Vector search not executed")
-        return results
 
     log_event(
         "VECTOR_DB_CALLED",
         query=question[:200],
         requested_k=k,
         filtered=bool(filter_payload),
+        mode="adapter-only",
     )
-    log_event("EMBEDDING_STARTED", query=question[:200], filtered=bool(filter_payload))
-    embed_started = time.perf_counter()
-    query_embedding = embedding_function.embed_query(question)
-    embed_elapsed_ms = round((time.perf_counter() - embed_started) * 1000, 2)
-    log_event("EMBED_TIME", elapsed_ms=embed_elapsed_ms, query=question[:200])
-    log_pipeline_trace(
-        stage="embedding",
-        input_count=1,
-        output_count=1 if query_embedding is not None else 0,
-        filtered=bool(filter_payload),
+    log_event("EMBEDDING_STARTED", query=question[:200], filtered=bool(filter_payload), mode="adapter-only")
+    log_event("VECTOR_SEARCH_STARTED", query=question[:200], requested_k=k, filtered=bool(filter_payload), mode="adapter-only")
+    
+    qdrant_started = time.perf_counter()
+    results = vector_adapter.similarity_search_with_score(
+        question,
+        k=k,
+        filter_payload=filter_payload,
+        allow_unfiltered=allow_unfiltered,
     )
-
-    log_event("VECTOR_SEARCH_STARTED", query=question[:200], requested_k=k, filtered=bool(filter_payload))
-    chroma_started = time.perf_counter()
-    results = vector_adapter.query_embeddings(query_embedding, k=k, filter_payload=filter_payload)
+    
     log_event(
-        "CHROMA_QUERY_TIME",
-        elapsed_ms=round((time.perf_counter() - chroma_started) * 1000, 2),
+        "QDRANT_QUERY_TIME",
+        elapsed_ms=round((time.perf_counter() - qdrant_started) * 1000, 2),
         requested_k=k,
         filtered=bool(filter_payload),
-        result_count=len(results or []),
+        fallback_driver="adapter",
     )
     log_pipeline_trace(
         stage="vector_query",
@@ -125,6 +124,7 @@ def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, fil
         output_count=len(results or []),
         filtered=bool(filter_payload),
         requested_k=k,
+        mode="adapter-only",
     )
     if results is None:
         raise RuntimeError("Vector search not executed")
@@ -157,32 +157,56 @@ def embedding_model_name():
 def reset_vector_store(reason: str):
     if os.path.exists(config.VECTOR_DB_DIR):
         shutil.rmtree(config.VECTOR_DB_DIR, ignore_errors=True)
+    try:
+        from qdrant_client import QdrantClient
+        client = QdrantClient(
+            url=os.getenv("QDRANT_URL"),
+            api_key=os.getenv("QDRANT_API_KEY"),
+            timeout=10
+        )
+        collection_name = os.getenv("QDRANT_COLLECTION_NAME", config.VECTOR_COLLECTION_NAME)
+        if client.collection_exists(collection_name):
+            client.delete_collection(collection_name=collection_name)
+    except Exception:
+        pass
     log_event("vector_store_reset", reason=reason)
 
 
 def persist_vector_db(vector_db):
-    persist = getattr(vector_db, "persist", None)
-    if callable(persist):
-        persist()
+    """No-op for QdrantClient Cloud — Cloud storage is always persistent."""
+    pass
 
 
 def vector_store_needs_rebuild():
-    vector_dir = Path(config.VECTOR_DB_DIR)
-    if not vector_dir.exists():
+    try:
+        from qdrant_client import QdrantClient
+        client = QdrantClient(
+            url=os.getenv("QDRANT_URL"),
+            api_key=os.getenv("QDRANT_API_KEY"),
+            timeout=10
+        )
+        collection_name = os.getenv("QDRANT_COLLECTION_NAME", config.VECTOR_COLLECTION_NAME)
+        if not client.collection_exists(collection_name):
+            return True
+            
+        count_info = client.count(collection_name=collection_name)
+        if hasattr(count_info, 'count') and getattr(count_info, 'count') == 0:
+            return True
+        if isinstance(count_info, int) and count_info == 0:
+            return True
+            
+        return False
+    except Exception:
         return True
-    if not any(vector_dir.iterdir()):
-        return True
-    return False
+
 
 
 def vector_store_indexed_document_ids(vector_db=None) -> set[str]:
     try:
-        active_vector_db = vector_db or Chroma(
-            persist_directory=config.VECTOR_DB_DIR,
-            embedding_function=get_embeddings(),
-            collection_name=config.VECTOR_COLLECTION_NAME,
-        )
-        records = active_vector_db._collection.get(include=["metadatas"])
+        active_vector_db = vector_db or get_retrieval_vector_db()
+        from .vector_adapter import get_vector_store_adapter
+        adapter = get_vector_store_adapter(active_vector_db)
+        records = adapter.get(limit=100000)
     except Exception:
         return set()
 
@@ -197,12 +221,10 @@ def vector_store_indexed_document_ids(vector_db=None) -> set[str]:
 
 def vector_store_document_entry_counts(vector_db=None) -> dict[str, int]:
     try:
-        active_vector_db = vector_db or Chroma(
-            persist_directory=config.VECTOR_DB_DIR,
-            embedding_function=get_embeddings(),
-            collection_name=config.VECTOR_COLLECTION_NAME,
-        )
-        records = active_vector_db._collection.get(include=["metadatas"])
+        active_vector_db = vector_db or get_retrieval_vector_db()
+        from .vector_adapter import get_vector_store_adapter
+        adapter = get_vector_store_adapter(active_vector_db)
+        records = adapter.get(limit=100000)
     except Exception:
         return {}
 
@@ -244,13 +266,24 @@ def rebuild_vector_db():
     if not chunks:
         raise HTTPException(status_code=404, detail="No PDF documents found to index.")
 
-    vector_db = Chroma.from_documents(
-        chunks,
-        get_embeddings(),
-        ids=[str(chunk.metadata.get("chunk_id") or "") for chunk in chunks],
-        persist_directory=config.VECTOR_DB_DIR,
-        collection_name=config.VECTOR_COLLECTION_NAME,
+    client = QdrantClient(
+        url=os.getenv("QDRANT_URL"),
+        api_key=os.getenv("QDRANT_API_KEY"),
+        timeout=30
     )
+    collection_name = os.getenv("QDRANT_COLLECTION_NAME", config.VECTOR_COLLECTION_NAME)
+    vector_size = int(os.getenv("QDRANT_VECTOR_SIZE", "384"))
+
+    if not client.collection_exists(collection_name):
+        client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE)
+        )
+        
+    vector_db = client
+    adapter = get_vector_store_adapter(vector_db)
+    adapter.add_documents(chunks, ids=[str(chunk.metadata.get("chunk_id") or "") for chunk in chunks])
+    
     persist_vector_db(vector_db)
     invalidate_vector_info_cache()
     get_vector_db.cache_clear()
@@ -272,56 +305,62 @@ def rebuild_vector_db():
 
 
 def load_vector_db():
-    if vector_store_needs_rebuild():
-        return rebuild_vector_db()
-
     try:
-        vector_db = Chroma(
-            persist_directory=config.VECTOR_DB_DIR,
-            embedding_function=get_embeddings(),
-            collection_name=config.VECTOR_COLLECTION_NAME,
+        vector_db = QdrantClient(
+            url=os.getenv("QDRANT_URL"),
+            api_key=os.getenv("QDRANT_API_KEY"),
+            timeout=30
         )
-        vector_db._collection.count()
+        collection_name = os.getenv("QDRANT_COLLECTION_NAME", config.VECTOR_COLLECTION_NAME)
+        if not vector_db.collection_exists(collection_name):
+            log_event("vector_store_missing", detail="Qdrant collection missing, creating fresh")
+            # Create the collection without wiping existing data
+            vector_size = int(os.getenv("QDRANT_VECTOR_SIZE", "384"))
+            vector_db.create_collection(
+                collection_name=collection_name,
+                vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE)
+            )
+        # Check if we have data
+        count_result = vector_db.count(collection_name=collection_name)
+        count = count_result.count if hasattr(count_result, 'count') else int(count_result)
+        if count == 0:
+            log_event("vector_store_empty", detail="Collection is empty")
         if not config.VECTOR_SYNC_VALIDATED:
-            missing_document_ids = vector_store_missing_document_ids(vector_db)
             config.VECTOR_SYNC_VALIDATED = True
-            if missing_document_ids:
-                log_event("vector_store_out_of_sync", missing_document_ids=sorted(missing_document_ids))
-                return rebuild_vector_db()
+            try:
+                missing_document_ids = vector_store_missing_document_ids(vector_db)
+                if missing_document_ids:
+                    # Log missing docs but DON'T wipe the collection — trigger incremental reindex instead
+                    log_event("vector_store_out_of_sync", missing_document_ids=sorted(missing_document_ids), strategy="incremental")
+            except Exception as sync_exc:
+                log_event("vector_sync_check_failed", detail=str(sync_exc))
         return vector_db
     except Exception as exc:
         message = str(exc).lower()
-        if "no such table" in message or "sqlite" in message:
+        if "not found" in message or "exist" in message:
             log_event("vector_store_corrupt", detail=str(exc))
             return rebuild_vector_db()
         raise
 
 
-@lru_cache(maxsize=1)
 def get_vector_db():
+    """Return a live Qdrant client (TTL-based, not lru_cache)."""
     with config.VECTOR_DB_LOCK:
         try:
-            return load_vector_db()
+            return _get_pooled_client("write")
         except Exception as exc:
             if isinstance(exc, HTTPException):
                 raise
             raise HTTPException(status_code=503, detail=f"Policy search is unavailable: {exc}") from exc
 
 
-@lru_cache(maxsize=1)
 def get_retrieval_vector_db():
-    if vector_store_needs_rebuild():
-        raise HTTPException(status_code=503, detail="Policy search is unavailable because the vector store is not ready.")
-
+    """Return a live Qdrant client for retrieval (TTL-based, not lru_cache)."""
     with config.VECTOR_DB_LOCK:
         try:
-            vector_db = Chroma(
-                persist_directory=config.VECTOR_DB_DIR,
-                embedding_function=get_embeddings(),
-                collection_name=config.VECTOR_COLLECTION_NAME,
-            )
-            vector_db._collection.count()
-            return vector_db
+            return _get_pooled_client("read")
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Policy search is unavailable: {exc}") from exc
 

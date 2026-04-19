@@ -29,6 +29,8 @@ class User(Base):
 
     role=Column(Enum(Role))
 
+    tenant_id=Column(String, default="default", nullable=False, index=True)
+
     portal_role=Column(String(50),nullable=False,default="employee")
 
 
@@ -53,6 +55,8 @@ class ChatHistory(Base):
     page_number=Column(Integer)
 
     created_at=Column(DateTime(timezone=True),server_default=func.now(),nullable=False)
+
+    tenant_id=Column(String, default="default", nullable=False, index=True)
 
 
 class Document(Base):
@@ -83,8 +87,17 @@ class Document(Base):
 
     embedding_model=Column(String(255))
 
+
+    chunk_count=Column(Integer,nullable=False,default=0)
+
+    embedding_model=Column(String(255))
+
     vector_collection=Column(String(255))
 
     upload_date=Column(DateTime(timezone=True),server_default=func.now(),nullable=False)
 
     last_processed=Column(DateTime(timezone=True))
+
+    tenant_id=Column(String, default="default", nullable=False, index=True)
+
+    document_hash=Column(String(64), nullable=True, index=True)  # SHA-256 of file for dedup

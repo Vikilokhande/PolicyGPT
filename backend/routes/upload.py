@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from langchain_community.document_loaders import PyPDFLoader
+import pypdf.errors
 from sqlalchemy.orm import Session
 
 from backend.core import (
@@ -31,6 +32,7 @@ router = APIRouter(tags=["upload"])
 async def upload(
     file: UploadFile = File(...),
     document_mode: str = Form(""),
+    visibility: str = Form("private"),  # "private" (personal) or "company" (shared)
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -38,16 +40,44 @@ async def upload(
         raise HTTPException(status_code=400, detail="Only PDF uploads are supported.")
 
     file_bytes = await file.read()
+    if len(file_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Empty file uploaded.")
+    if len(file_bytes) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large. Max 50MB.")
+    if not file_bytes.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Invalid PDF file format.")
+
     try:
         stored_document = store_uploaded_pdf(file.filename, file_bytes)
+    except pypdf.errors.EmptyFileError:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    except pypdf.errors.PdfReadError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid PDF: {str(exc)}")
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Failed to store uploaded PDF.") from exc
 
     user_role = normalize_role(current_user.role)
+    portal_role = resolve_portal_role(current_user)
+
+    # Normalize visibility — only admin can upload company documents
+    normalized_visibility = str(visibility or "private").strip().lower()
+    if normalized_visibility not in ("private", "company"):
+        normalized_visibility = "private"
+
+    if normalized_visibility == "company" and portal_role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admins can upload company documents. Use visibility='private' for personal uploads.",
+        )
+
     normalized_document_mode = normalize_document_mode(document_mode)
-    document_type = resolve_upload_document_type(current_user, normalized_document_mode)
+    # Derive document_type from visibility (not from document_mode inference)
+    if normalized_visibility == "company":
+        document_type = "policy"  # stored in Supabase, shared across org
+    else:
+        document_type = "user_upload"  # personal document
 
     try:
         document_record = upsert_document(
@@ -99,12 +129,20 @@ async def upload(
         portal_role=resolve_portal_role(current_user),
         document_mode=normalized_document_mode,
         document_type=document_type,
+        visibility=normalized_visibility,
         filename=document_record.filename,
         document_id=document_record.id,
     )
     bump_vector_cache_version()
     invalidate_response_caches()
-    start_document_embedding_job(document_record.id, document_owner_id(document_record, current_user.id), document_processing_role(document_record), stored_document)
+    start_document_embedding_job(
+        document_record.id,
+        document_owner_id(document_record, current_user.id),
+        document_processing_role(document_record),
+        stored_document,
+        tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
+        file_bytes=file_bytes,
+    )
 
     return {
         "status": "uploaded",
@@ -117,6 +155,8 @@ async def upload(
         "file_size": len(file_bytes),
         "document_mode": normalized_document_mode,
         "document_type": document_type,
+        "visibility": normalized_visibility,
+        "source_type": "company" if normalized_visibility == "company" else "personal",
         "vector_collection": document_record.vector_collection or VECTOR_COLLECTION_NAME,
         "source_link": document_record.url or "",
     }
@@ -127,13 +167,27 @@ async def summarize(file: UploadFile = File(...), current_user: User = Depends(g
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF uploads are supported.")
 
+    file_bytes = await file.read()
+    if len(file_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Empty file uploaded.")
+    if not file_bytes.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Invalid PDF file format.")
+
     summaries_dir = Path("temp_summaries")
     summaries_dir.mkdir(parents=True, exist_ok=True)
     temp_path = summaries_dir / file.filename
     with open(temp_path, "wb") as target:
-        target.write(await file.read())
+        target.write(file_bytes)
 
-    documents = PyPDFLoader(str(temp_path)).load()
+    try:
+        documents = PyPDFLoader(str(temp_path)).load()
+    except pypdf.errors.EmptyFileError:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    except pypdf.errors.PdfReadError:
+        raise HTTPException(status_code=400, detail="Invalid PDF format.")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to parse document for summarization.") from exc
+
     if not documents:
         raise HTTPException(status_code=400, detail="Uploaded PDF has no readable text.")
     full_text = "\n".join(document.page_content for document in documents)

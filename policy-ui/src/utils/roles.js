@@ -5,7 +5,11 @@ export function normalizeRole(role) {
     return "admin";
   }
 
-  return normalizedRole;
+  if (["admin", "hr", "employee"].includes(normalizedRole)) {
+    return normalizedRole;
+  }
+
+  return "employee";
 }
 
 export function isManagementRole(role) {
@@ -16,11 +20,11 @@ export function getDashboardPath(role) {
   const normalizedRole = normalizeRole(role);
 
   if (normalizedRole === "hr") {
-    return "/hr/dashboard";
+    return "/hr/chat";
   }
 
   if (normalizedRole === "admin") {
-    return "/admin";
+    return "/admin/chat";
   }
 
   return "/employee/chat";

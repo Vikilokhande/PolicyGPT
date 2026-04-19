@@ -1,7 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Bot } from "lucide-react";
+import { ArrowDown, Bot, Building2, Layers, User } from "lucide-react";
 import ChatInput from "../chat/ChatInput";
 import ChatMessage from "../chat/ChatMessage";
+
+const SERVICE_MODES = [
+  { key: "personal", label: "Personal", icon: User, tip: "Your private uploaded documents" },
+  { key: "company", label: "Company", icon: Building2, tip: "Shared company knowledge base" },
+  { key: "hybrid", label: "Hybrid", icon: Layers, tip: "Personal + company documents" },
+];
 
 const starterPrompts = [
   "Summarize our leave policy.",
@@ -23,6 +29,9 @@ function EmployeeChat({
   quickActions = [],
   onInputFocus,
   onInputBlur,
+  serviceMode = "company",
+  onChangeServiceMode,
+  role = "employee",
 }) {
   const chatScrollerRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -254,13 +263,13 @@ function EmployeeChat({
           className="chatToolbar"
           style={{
             width: "100%",
-            maxWidth: 900,
+            maxWidth: 920,
             margin: "0 auto",
-            padding: "0 0 8px",
+            padding: "0 0 6px",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 12,
+            gap: 10,
             flexShrink: 0,
             minHeight: 0,
           }}
@@ -270,16 +279,66 @@ function EmployeeChat({
               minWidth: 0,
               display: "inline-flex",
               alignItems: "center",
-              gap: 10,
+              gap: 8,
             }}
           >
             <div className="emptyHeroBadge" style={{ margin: 0 }}>
               DockTalk Assistant
             </div>
-            <span style={{ color: "var(--text-muted)", fontSize: 13, whiteSpace: "nowrap" }}>
+            <span style={{ color: "var(--text-muted)", fontSize: 12, whiteSpace: "nowrap" }}>
               Chat workspace
             </span>
           </div>
+
+          {/* Service Mode Switcher */}
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              padding: "3px 4px",
+              borderRadius: 999,
+              background: "rgba(255,255,255,0.04)",
+              border: "1px solid rgba(148,163,184,0.13)",
+              flexShrink: 0,
+            }}
+          >
+            {SERVICE_MODES.map(({ key, label, icon: Icon, tip }) => (
+              <button
+                key={key}
+                id={`service-mode-${key}`}
+                type="button"
+                title={tip}
+                onClick={() => onChangeServiceMode?.(key)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  border: "none",
+                  cursor: "pointer",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  letterSpacing: "0.03em",
+                  transition: "background 0.18s, color 0.18s, box-shadow 0.18s",
+                  background:
+                    serviceMode === key
+                      ? "linear-gradient(135deg, #4f8cff 0%, #38bdf8 100%)"
+                      : "transparent",
+                  color: serviceMode === key ? "#fff" : "var(--text-secondary)",
+                  boxShadow:
+                    serviceMode === key
+                      ? "0 2px 10px rgba(79,140,255,0.32)"
+                      : "none",
+                }}
+              >
+                <Icon size={12} />
+                {label}
+              </button>
+            ))}
+          </div>
+
           {workflowState ? (
             <div
               style={{
@@ -288,8 +347,8 @@ function EmployeeChat({
                 maxWidth: "48%",
                 display: "inline-flex",
                 alignItems: "center",
-                gap: 10,
-                padding: "8px 12px",
+                gap: 8,
+                padding: "6px 10px",
                 borderRadius: 999,
                 border: "1px solid rgba(148, 163, 184, 0.16)",
                 background: workflowTone,
@@ -299,7 +358,7 @@ function EmployeeChat({
             >
               <strong
                 style={{
-                  fontSize: 11,
+                  fontSize: 10,
                   letterSpacing: "0.08em",
                   flexShrink: 0,
                 }}
@@ -309,7 +368,7 @@ function EmployeeChat({
               <span
                 style={{
                   color: "var(--text-secondary)",
-                  fontSize: 13,
+                  fontSize: 12,
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                 }}
@@ -336,13 +395,13 @@ function EmployeeChat({
           <div
             style={{
               width: "100%",
-              maxWidth: 900,
+              maxWidth: 920,
               margin: "0 auto",
-              padding: "8px 0 28px",
+              padding: "6px 0 20px",
             }}
           >
             {visibleMessages.length === 0 ? (
-              <div className="emptyHero" style={{ maxWidth: 760, margin: "0 auto", minHeight: 420 }}>
+              <div className="emptyHero" style={{ maxWidth: 760, margin: "0 auto", minHeight: 360 }}>
                 {searchValue ? (
                   <>
                     <h1>No matching chat results.</h1>
@@ -397,11 +456,21 @@ function EmployeeChat({
 
             {busy ? (
               <div
-                className="typingHint"
                 aria-live="polite"
-                style={{ maxWidth: 750, margin: "0 auto", padding: "8px 12px" }}
+                style={{
+                  maxWidth: 750,
+                  margin: "0 auto",
+                  padding: "8px 12px",
+                  display: "grid",
+                  gap: 10,
+                }}
               >
-                {busyLabel}
+                <div className="typingIndicator" style={{ width: "fit-content" }}>
+                  <span className="typingDot" />
+                  <span className="typingDot" />
+                  <span className="typingDot" />
+                </div>
+                <div className="typingHint">{busyLabel}</div>
               </div>
             ) : null}
 
@@ -412,8 +481,8 @@ function EmployeeChat({
         <div
           className="chatDock"
           style={{
-            paddingTop: 12,
-            paddingBottom: 16,
+            paddingTop: 8,
+            paddingBottom: 10,
             background: "linear-gradient(180deg, rgba(6, 13, 25, 0), rgba(6, 13, 25, 0.88) 34%)",
             flexShrink: 0,
             position: "relative",
@@ -427,12 +496,12 @@ function EmployeeChat({
               onClick={() => scheduleScrollToBottom("smooth")}
               style={{
                 position: "absolute",
-                right: 32,
-                top: -52,
+                right: 20,
+                top: -48,
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 8,
-                padding: "10px 14px",
+                padding: "9px 13px",
                 borderRadius: 999,
                 border: "1px solid rgba(148, 163, 184, 0.2)",
                 background: "rgba(15, 23, 42, 0.94)",
@@ -451,7 +520,7 @@ function EmployeeChat({
           <div
             style={{
               width: "100%",
-              maxWidth: 900,
+              maxWidth: 920,
               margin: "0 auto",
               position: "relative",
               zIndex: 4,
@@ -465,6 +534,7 @@ function EmployeeChat({
               canUpload={canUpload}
               onInputFocus={onInputFocus}
               onInputBlur={onInputBlur}
+              compact
             />
           </div>
         </div>

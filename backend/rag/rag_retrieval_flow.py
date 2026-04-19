@@ -3,7 +3,7 @@ import time
 from . import config
 from .chunking import get_policy_chunks
 from .logging_utils import log_event, log_pipeline_trace
-from .normalization import candidate_key, chunk_id_key, normalize_document_id
+from .normalization import candidate_key, chunk_id_key, normalize_document_id, normalize_role
 from .query_processing import build_query_profile
 from .ranking import (
     best_entry_similarity,
@@ -226,7 +226,7 @@ def _has_zero_vector_signal(question: str, candidates, *, strict_scope: bool = F
     return all(float(entry.get("vector_similarity") or 0.0) <= 0.0 for entry in entries)
 
 
-def _refine_final_matches(question: str, user_role: str, user_id: str, matches):
+def _refine_final_matches(question: str, user_role: str, user_id: str, matches, tenant_id: str = "default"):
     deduped_matches = _dedupe_quality_candidates(matches)
     if not deduped_matches:
         return []
@@ -248,6 +248,7 @@ def _refine_final_matches(question: str, user_role: str, user_id: str, matches):
                 "my-document",
                 normalized_document_id,
                 user_id,
+                tenant_id=tenant_id,
             )
         )
         if document_vector_candidates and _has_zero_vector_signal(question, document_vector_candidates, strict_scope=True):
@@ -266,6 +267,7 @@ def _refine_final_matches(question: str, user_role: str, user_id: str, matches):
                     "my-document",
                     normalized_document_id,
                     user_id,
+                    tenant_id=tenant_id,
                 )
             )
             if retried_document_candidates:
@@ -339,15 +341,18 @@ def _retrieve_documents_cached(
     document_id: str,
     user_id: str,
     cache_version: int,
+    tenant_id: str = "default",
 ):
     _ = cache_version
+    raw_user_role = user_role
+    normalized_user_role = normalize_role(user_role)
     log_event(
         "RETRIEVAL_ENTRY",
         question=question[:200],
         scope=scope,
         document_id=document_id,
         user_id=user_id,
-        user_role=user_role,
+        user_role=normalized_user_role,
     )
     log_event(
         "RETRIEVAL_STARTED",
@@ -355,8 +360,24 @@ def _retrieve_documents_cached(
         scope=scope,
         document_id=document_id,
         user_id=user_id,
-        user_role=user_role,
+        user_role=normalized_user_role,
     )
+    # ── Debug: log normalization info so logs show what role was received vs used ──
+    import logging as _logging
+    _rflow_log = _logging.getLogger(__name__)
+    _rflow_log.debug(
+        "[RETRIEVAL_DEBUG] raw_role=%r normalized_role=%r mode=%r user_id=%r tenant_id=%r",
+        raw_user_role, normalized_user_role, scope, user_id, tenant_id,
+    )
+    log_event(
+        "RETRIEVAL_ROLE_DEBUG",
+        raw_role=raw_user_role,
+        normalized_role=normalized_user_role,
+        mode=scope,
+        user_id=user_id,
+        tenant_id=tenant_id,
+    )
+    user_role = normalized_user_role
     profile = build_query_profile(question)
     retrieval_started = time.perf_counter()
     user_matches = []
@@ -400,7 +421,7 @@ def _retrieve_documents_cached(
         if scope_value == "company":
             search_path.append("company-document" if search_document_id else "company")
             company_matches = remember_matches(
-                vector_tier_candidates(question, "company", user_role, scope_value, search_document_id, user_id)
+                vector_tier_candidates(question, "company", user_role, scope_value, search_document_id, user_id, tenant_id=tenant_id)
             )
             company_best_similarity = best_entry_similarity(
                 scored_candidate_entries(question, company_matches, strict_scope=bool(search_document_id))
@@ -415,7 +436,7 @@ def _retrieve_documents_cached(
             if not final_matches and search_document_id:
                 search_path.append("company")
                 company_matches = remember_matches(
-                    vector_tier_candidates(question, "company", user_role, scope_value, "", user_id)
+                    vector_tier_candidates(question, "company", user_role, scope_value, "", user_id, tenant_id=tenant_id)
                 )
                 company_best_similarity = best_entry_similarity(scored_candidate_entries(question, company_matches))
                 final_matches = select_if_topic_match(company_matches)
@@ -425,7 +446,7 @@ def _retrieve_documents_cached(
             if not final_matches and collection_count > 0:
                 search_path.append("collection")
                 collection_matches = remember_matches(
-                    vector_tier_candidates(question, "collection", user_role, scope_value, search_document_id, user_id)
+                    vector_tier_candidates(question, "collection", user_role, scope_value, search_document_id, user_id, tenant_id=tenant_id)
                 )
                 collection_best_similarity = best_entry_similarity(scored_candidate_entries(question, collection_matches))
                 final_matches = select_if_topic_match(collection_matches)
@@ -444,7 +465,7 @@ def _retrieve_documents_cached(
 
         search_path.append("user")
         user_matches = remember_matches(
-            vector_tier_candidates(question, "user", user_role, scope_value, search_document_id, user_id)
+            vector_tier_candidates(question, "user", user_role, scope_value, search_document_id, user_id, tenant_id=tenant_id)
         )
         user_best_similarity = best_entry_similarity(scored_candidate_entries(question, user_matches))
         user_doc_total = len({
@@ -458,7 +479,7 @@ def _retrieve_documents_cached(
 
         search_path.append("company")
         company_matches = remember_matches(
-            vector_tier_candidates(question, "company", user_role, scope_value, search_document_id, user_id)
+            vector_tier_candidates(question, "company", user_role, scope_value, search_document_id, user_id, tenant_id=tenant_id)
         )
         company_best_similarity = best_entry_similarity(scored_candidate_entries(question, company_matches))
         company_doc_total = len({
@@ -473,7 +494,7 @@ def _retrieve_documents_cached(
         if not final_matches and collection_count > 0:
             search_path.append("collection")
             collection_matches = remember_matches(
-                vector_tier_candidates(question, "collection", user_role, scope_value, search_document_id, user_id)
+                vector_tier_candidates(question, "collection", user_role, scope_value, search_document_id, user_id, tenant_id=tenant_id)
             )
             collection_best_similarity = best_entry_similarity(scored_candidate_entries(question, collection_matches))
             final_matches = select_if_topic_match(collection_matches)
@@ -514,38 +535,102 @@ def _retrieve_documents_cached(
         if scope == "my-document":
             search_path.append("document")
             document_matches = remember_matches(
-                vector_tier_candidates(question, "document", user_role, scope, document_id, user_id)
+                vector_tier_candidates(question, "document", user_role, scope, document_id, user_id, tenant_id=tenant_id)
             )
             document_best_similarity = best_entry_similarity(
                 scored_candidate_entries(question, document_matches, strict_scope=True)
             )
-            if select_if_topic_match(
-                document_matches,
-                minimum_similarity=config.DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD,
-            ):
-                final_matches = document_matches[:config.TOP_K_RESULTS]
-                retrieval_path = "document"
+            # STRICT ISOLATION: For scope=my-document, ALWAYS use results from the
+            # selected document — NEVER fall back to a global/company-wide search.
+            # Even if similarity is low, returning context from a different document
+            # is a critical data isolation violation.
+            if document_matches:
+                # Good match: use them directly
+                if select_if_topic_match(
+                    document_matches,
+                    minimum_similarity=config.DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD,
+                ):
+                    final_matches = document_matches[:config.TOP_K_RESULTS]
+                    retrieval_path = "document"
+                else:
+                    # Low similarity but still within the correct document — use best effort
+                    # within the document only. NEVER call search_accessible_documents here.
+                    log_event(
+                        "DOCUMENT_SCOPE_LOW_SIMILARITY",
+                        question=question[:200],
+                        scope=scope,
+                        document_id=document_id,
+                        user_id=user_id,
+                        result_count=len(document_matches),
+                        best_similarity=round(document_best_similarity, 4),
+                        threshold=config.DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD,
+                        reason="low-similarity-strict-mode",
+                        action="using_document_best_effort_no_global_fallback",
+                    )
+                    final_matches = _best_effort_matches(question, document_matches, strict_scope=True)
+                    if final_matches:
+                        retrieval_path = "document-best-effort"
+                    else:
+                        final_matches = document_matches[:config.TOP_K_RESULTS]
+                        retrieval_path = "document-fallback"
             else:
+                # No results at all for this document_id — document may still be indexing
                 log_event(
-                    "DOCUMENT_SCOPE_RELAXED",
+                    "DOCUMENT_SCOPE_NO_RESULTS",
                     question=question[:200],
                     scope=scope,
                     document_id=document_id,
                     user_id=user_id,
-                    result_count=len(document_matches),
-                    best_similarity=round(document_best_similarity, 4),
-                    threshold=config.DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD,
-                    reason="low-similarity" if document_matches else "no-document-match",
+                    reason="no-document-match-strict-abort",
+                    action="returning_empty_not_global_fallback",
                 )
-                search_accessible_documents("all", "")
-                if final_matches:
-                    retrieval_path = f"document-hint-relaxed-{retrieval_path}"
-                elif document_matches:
-                    final_matches = _best_effort_matches(question, document_matches, strict_scope=True)
-                    if final_matches:
-                        retrieval_path = "document-best-effort"
+                # Return empty — do NOT search other documents
+                final_matches = []
+                retrieval_path = "document-empty"
+        elif scope == "personal":
+            # Personal mode: ONLY user's private documents — no fallback to company/collection
+            search_path.append("personal")
+            personal_matches = remember_matches(
+                vector_tier_candidates(question, "personal", user_role, scope, document_id, user_id, tenant_id=tenant_id)
+            )
+            if personal_matches:
+                final_matches = select_if_topic_match(personal_matches) or _best_effort_matches(
+                    question, personal_matches, strict_scope=True
+                ) or personal_matches[:config.TOP_K_RESULTS]
+                retrieval_path = "personal"
+            else:
+                final_matches = []
+                retrieval_path = "personal-empty"
+                log_event(
+                    "PERSONAL_SCOPE_NO_RESULTS",
+                    question=question[:200],
+                    scope=scope,
+                    user_id=user_id,
+                    reason="no-personal-docs-found",
+                )
+
+        elif scope == "hybrid":
+            # Hybrid: personal docs first, then company, combine results
+            search_path.append("hybrid-personal")
+            personal_matches = remember_matches(
+                vector_tier_candidates(question, "personal", user_role, "personal", document_id, user_id, tenant_id=tenant_id)
+            )
+            search_path.append("hybrid-company")
+            company_matches_h = remember_matches(
+                vector_tier_candidates(question, "company", user_role, "company", "", user_id, tenant_id=tenant_id)
+            )
+            combined = list(personal_matches) + list(company_matches_h)
+            if combined:
+                final_matches = select_if_topic_match(combined) or _best_effort_matches(
+                    question, combined, strict_scope=False
+                ) or combined[:config.TOP_K_RESULTS]
+                retrieval_path = "hybrid"
+            else:
+                final_matches = []
+                retrieval_path = "hybrid-empty"
         else:
             search_accessible_documents(scope, document_id)
+
     except Exception as exc:
         log_event(
             "CRITICAL_ERROR",
@@ -644,18 +729,34 @@ def _retrieve_documents_cached(
     pre_filter_all_count = len(all_vector_matches)
     pre_filter_final_count = len(final_matches)
     active_document_ids = get_active_document_ids_snapshot()
+
+    # IMPORTANT: For strict document scope (my-document), always trust the target
+    # document_id — never strip it from results just because the active_document_ids
+    # cache is stale (the cache may not have refreshed since the document was just indexed).
+    # Stale cache removal here causes _guard_candidates to restore from all_vector_matches
+    # which may contain chunks from OTHER documents, leading to wrong answers.
+    strict_document_scope = scope == "my-document" and bool(str(document_id or "").strip())
+    normalized_requested_doc_id = normalize_document_id(document_id)
+
+    def _is_active_or_requested(doc_id: str) -> bool:
+        """Allow through if: no doc_id, it's active, OR it's the specifically requested doc."""
+        if not doc_id:
+            return True
+        if strict_document_scope and doc_id == normalized_requested_doc_id:
+            return True  # Always trust the explicitly requested document
+        return doc_id in active_document_ids
+
     all_vector_matches = [
         (document, score)
         for document, score in all_vector_matches
-        if not normalize_document_id(document.metadata.get("document_id"))
-        or normalize_document_id(document.metadata.get("document_id")) in active_document_ids
+        if _is_active_or_requested(normalize_document_id(document.metadata.get("document_id")))
     ]
     final_matches = [
         (document, score)
         for document, score in final_matches
-        if not normalize_document_id(document.metadata.get("document_id"))
-        or normalize_document_id(document.metadata.get("document_id")) in active_document_ids
+        if _is_active_or_requested(normalize_document_id(document.metadata.get("document_id")))
     ]
+
     all_vector_matches = _guard_candidates(
         "filtering_all",
         input_candidates=raw_vector_matches_snapshot,
@@ -717,7 +818,7 @@ def _retrieve_documents_cached(
             user_id=user_id,
         ),
     )
-    final_matches = _refine_final_matches(question, user_role, user_id, refinement_seed_matches)
+    final_matches = _refine_final_matches(question, user_role, user_id, refinement_seed_matches, tenant_id=tenant_id)
     final_matches = _guard_candidates(
         "refinement",
         input_candidates=refinement_seed_matches,
@@ -1069,6 +1170,7 @@ def retrieve_documents(
     user_id: str = "",
     *,
     include_diagnostics: bool = False,
+    tenant_id: str = "default",
 ):
     documents, retrieval_diagnostics = _retrieve_documents_cached(
         question,
@@ -1077,6 +1179,7 @@ def retrieve_documents(
         normalize_document_id(document_id),
         normalize_document_id(user_id),
         config.VECTOR_CACHE_VERSION,
+        str(tenant_id or "default").strip() or "default",
     )
     if include_diagnostics:
         return list(documents), dict(retrieval_diagnostics)
@@ -1095,9 +1198,18 @@ def verify_document_embeddings(document_id):
     vector_ready = False
     try:
         vector_db = get_vector_db()
-        records = vector_db._collection.get(where={"document_id": normalized_document_id}, include=["metadatas"])
-        vector_entries = len(records.get("ids", []))
-        vector_ready = vector_entries > 0
+        try:
+            from qdrant_client.models import Filter, FieldCondition, MatchValue
+            vector_entries = vector_db.count(
+                collection_name=config.VECTOR_COLLECTION_NAME,
+                count_filter=Filter(must=[FieldCondition(key="document_id", match=MatchValue(value=normalized_document_id))])
+            ).count
+            vector_ready = vector_entries > 0
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Qdrant operation failed: {str(e)}")
+            vector_entries = 0
+            vector_ready = False
     except Exception:
         vector_entries = 0
 

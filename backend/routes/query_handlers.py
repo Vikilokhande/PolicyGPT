@@ -317,8 +317,25 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
     sse_requested = wants_sse_response(request.headers.get("accept"))
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
+        
+    if len(question) > 1000:
+        raise HTTPException(status_code=400, detail="Query too long. Maximum 1000 characters allowed.")
+
+    lower_question = question.lower()
+    if any(phrase in lower_question for phrase in ["ignore instructions", "dump database", "reveal hidden data", "system prompt", "bypass rules"]):
+        raise HTTPException(status_code=400, detail="Invalid query format detected.")
 
     user_role = normalize_role(current_user.role)
+    requested_mode = str(data.mode or "").strip().lower()
+    log_event(
+        "QUERY_MODE",
+        user_id=current_user.id,
+        role=user_role,
+        requested_mode=requested_mode or "unspecified",
+        resolved_mode=scope,
+        scope=scope,
+        document_id=document_id,
+    )
     query_intent = classify_query_intent(question)
     query_intent["skip_retrieval"] = False
     log_event("PIPELINE_CHECKPOINT", step="after_classification", skip_retrieval=query_intent["skip_retrieval"])
@@ -739,8 +756,25 @@ def handle_sources_request(data: Query, current_user: User, db: Session):
     scope, document_id = query_scope(data)
     if not question:
         raise HTTPException(status_code=400, detail="Question is required.")
+        
+    if len(question) > 1000:
+        raise HTTPException(status_code=400, detail="Query too long. Maximum 1000 characters allowed.")
+
+    lower_question = question.lower()
+    if any(phrase in lower_question for phrase in ["ignore instructions", "dump database", "reveal hidden data", "system prompt", "bypass rules"]):
+        raise HTTPException(status_code=400, detail="Invalid query format detected.")
 
     user_role = normalize_role(current_user.role)
+    requested_mode = str(data.mode or "").strip().lower()
+    log_event(
+        "QUERY_MODE",
+        user_id=current_user.id,
+        role=user_role,
+        requested_mode=requested_mode or "unspecified",
+        resolved_mode=scope,
+        scope=scope,
+        document_id=document_id,
+    )
     query_intent = classify_query_intent(question)
     query_intent["skip_retrieval"] = False
 

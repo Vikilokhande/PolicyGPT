@@ -32,21 +32,17 @@ function SidebarItem({ item, collapsed }) {
   const Icon = iconMap[item.icon] || FileText;
   const className = `sidebarLink ${collapsed ? "sidebarLinkCollapsed" : ""} ${item.danger ? "sidebarLinkDanger" : ""}`;
 
-  if (item.to) {
-    return (
-      <NavLink
-        key={item.key || item.to}
-        to={item.to}
-        className={({ isActive }) => `${className} ${isActive ? "sidebarLinkActive" : ""}`}
-        title={item.label}
-      >
-        <Icon size={18} />
-        {!collapsed ? <span>{item.label}</span> : null}
-      </NavLink>
-    );
-  }
-
-  return (
+  const inner = item.to ? (
+    <NavLink
+      key={item.key || item.to}
+      to={item.to}
+      className={({ isActive }) => `${className} ${isActive ? "sidebarLinkActive" : ""}`}
+      title={item.label}
+    >
+      <Icon size={18} />
+      {!collapsed ? <span>{item.label}</span> : null}
+    </NavLink>
+  ) : (
     <button
       key={item.key || item.label}
       type="button"
@@ -58,6 +54,17 @@ function SidebarItem({ item, collapsed }) {
       {!collapsed ? <span>{item.label}</span> : null}
     </button>
   );
+
+  if (collapsed) {
+    return (
+      <div className="sidebarItemWrap">
+        {inner}
+        <div className="sidebarTooltip" role="tooltip">{item.label}</div>
+      </div>
+    );
+  }
+
+  return inner;
 }
 
 export default function WorkspaceSidebar({

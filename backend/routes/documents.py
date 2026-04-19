@@ -6,7 +6,6 @@ from backend.core import (
     delete_document_everywhere,
     get_policy_chunks,
     log_event,
-    normalize_role,
     serialize_document,
     start_document_embedding_job,
     start_document_reindex_job,
@@ -37,36 +36,80 @@ from .query_cache import cached_poll_response, invalidate_response_caches
 router = APIRouter(tags=["documents"])
 
 
+def _serialize_with_source_type(document: Document) -> dict:
+    """Extend the base document serialization with source_type and visibility fields."""
+    data = serialize_document(document)
+    is_company = (document.document_type or "") == "policy"
+    data["source_type"] = "company" if is_company else "personal"
+    data["visibility"] = "company" if is_company else "private"
+    return data
+
+
+
 @router.get("/documents")
 def list_documents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    user_role = normalize_role(current_user.role)
+    user_role = resolve_portal_role(current_user)
 
     def build_documents_payload():
         query = db.query(Document)
-        if user_role != "management":
+        if user_role != "admin":
             query = query.filter((Document.document_type == "policy") | (Document.uploaded_by == current_user.id))
         documents = query.order_by(Document.upload_date.desc(), Document.id.desc()).all()
-        return {"documents": [serialize_document(document) for document in documents]}
+        return {"documents": [_serialize_with_source_type(document) for document in documents]}
 
     return cached_poll_response(endpoint="/documents", user_id=current_user.id, user_role=user_role, builder=build_documents_payload)
+
+
+@router.get("/documents/company")
+def list_company_documents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Return company-wide (policy) documents. All authenticated users can list."""
+    documents = (
+        db.query(Document)
+        .filter(Document.document_type == "policy")
+        .order_by(Document.upload_date.desc(), Document.id.desc())
+        .all()
+    )
+    return {"documents": [_serialize_with_source_type(d) for d in documents]}
+
+
+@router.get("/documents/personal")
+def list_personal_documents(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Return only the current user's personal (user_upload) documents."""
+    documents = (
+        db.query(Document)
+        .filter(
+            Document.document_type == "user_upload",
+            Document.uploaded_by == current_user.id,
+        )
+        .order_by(Document.upload_date.desc(), Document.id.desc())
+        .all()
+    )
+    return {"documents": [_serialize_with_source_type(d) for d in documents]}
 
 
 @router.post("/documents/delete")
 def delete_document_action(data: DocumentActionPayload | None = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     resolved_document_id = data.resolved_document_id if data else None
     if resolved_document_id is None:
-        return action_error(400, "Document ID is required.")
+        return action_error(400, "Valid document ID is required.")
     document, error = authorized_document(str(resolved_document_id), current_user, db)
     if error:
         return error
 
     serialized = serialize_document(document)
     try:
-        delete_document_everywhere(document.id)
+        delete_result = delete_document_everywhere(document.id)
+        warnings = delete_result.get("warnings", []) if isinstance(delete_result, dict) else []
         invalidate_response_caches()
         serialized["embedding_status"] = public_document_status(DOCUMENT_STATUS_DELETED)
         serialized["chunk_count"] = 0
-        return action_payload(True, "Document deleted successfully.", document_id=str(document.id), document=serialized, warnings=[])
+        return action_payload(
+            True,
+            "Document deleted successfully." if not warnings else "Document deleted with cleanup warnings.",
+            document_id=str(document.id),
+            document=serialized,
+            warnings=warnings,
+        )
     except Exception as exc:
         db.rollback()
         return action_error(500, f"Failed to delete document: {exc}")
@@ -76,7 +119,7 @@ def delete_document_action(data: DocumentActionPayload | None = None, current_us
 def reindex_document_action(data: DocumentActionPayload | None = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     resolved_document_id = data.resolved_document_id if data else None
     if resolved_document_id is None:
-        return action_error(400, "Document ID is required.")
+        return action_error(400, "Valid document ID is required.")
     document, error = authorized_document(str(resolved_document_id), current_user, db)
     if error:
         return error

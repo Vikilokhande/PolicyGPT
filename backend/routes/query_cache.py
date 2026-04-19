@@ -135,6 +135,7 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
         scope=scope,
         document_id=document_id,
         user_id=str(current_user.id),
+        tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
         include_diagnostics=True,
     )
     log_event(
@@ -270,6 +271,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
                 scope=scope,
                 document_id=document_id,
                 user_id=str(current_user.id),
+                tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
                 include_diagnostics=True,
             )
             current_source_signature = document_source_signature(current_docs)
@@ -383,6 +385,7 @@ def get_cached_query_execution_payload(*, question: str, current_user: User, use
             scope=scope,
             document_id=document_id,
             user_id=str(current_user.id),
+            tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
             include_diagnostics=True,
         )
         if not list(current_docs or []):

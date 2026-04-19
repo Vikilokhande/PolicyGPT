@@ -404,7 +404,7 @@ def raw_score_relevance(raw_score: float | None) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-    if numeric_score < 0:
-        numeric_score = 0.0
-
-    return 1.0 / (1.0 + numeric_score)
+    # Qdrant returns cosine similarity scores in range [-1, 1] where higher = more similar.
+    # Clamp to [0, 1] for use as a similarity weight downstream.
+    # NOTE: Do NOT use 1/(1+score) — that formula inverts the ranking (designed for L2 distance).
+    return max(0.0, min(1.0, numeric_score))

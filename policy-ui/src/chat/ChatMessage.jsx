@@ -1,5 +1,5 @@
-import { Bot, Copy, FileText, RotateCcw, UserRound } from "lucide-react";
-import { memo, useEffect, useState } from "react";
+import { Bot, Check, Copy, ExternalLink, FileText, RotateCcw, UserRound, X } from "lucide-react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { API_BASE_URL } from "../services/api";
 
 function formatTime(timestamp) {
@@ -25,68 +25,193 @@ function buildPdfUrl(path) {
   return `${API_BASE_URL}${path}`;
 }
 
+function formatFileSize(bytes) {
+  if (!bytes) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function SourceCard({ source, documentName, documentId, pageNumber, sourceLink, fileSize }) {
+  const displayName = typeof source === "string" ? source.split(/[/\\]/).pop() : documentName || "Document";
+
+  return (
+    <div className="sourceCard">
+      <div className="sourceCardHead">
+        <div className="sourceCardIcon">
+          <FileText size={14} />
+        </div>
+        <span className="sourceCardName" title={displayName}>
+          {displayName}
+        </span>
+        {sourceLink && (
+          <a
+            href={sourceLink}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              color: "var(--text-muted)",
+              padding: "2px 6px",
+              borderRadius: 6,
+              fontSize: 11,
+              border: "1px solid var(--border)",
+              background: "rgba(148,163,184,0.06)",
+              gap: 4,
+              textDecoration: "none",
+              flexShrink: 0,
+            }}
+            title="Open source file"
+          >
+            <ExternalLink size={11} />
+            Open
+          </a>
+        )}
+      </div>
+      {(documentId || pageNumber || fileSize) && (
+        <div className="sourceCardMeta">
+          {pageNumber && <span>Page {pageNumber}</span>}
+          {documentId && <span>ID: {documentId}</span>}
+          {fileSize && <span>{formatFileSize(fileSize)}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MessageStatus({ status }) {
+  if (status === "complete") {
+    return (
+      <span className="messageStatusIcon messageStatusComplete" title="Delivered">
+        <Check size={11} />
+      </span>
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <span className="messageStatusIcon messageStatusError" title="Error">
+        <X size={11} />
+      </span>
+    );
+  }
+
+  if (status === "streaming") {
+    return (
+      <span className="messageStatusIcon messageStatusStreaming" title="Generating...">
+        .
+      </span>
+    );
+  }
+
+  return null;
+}
+
 function ChatMessage({ message, onRegenerate }) {
   const isUser = message.role === "user";
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [visible, setVisible] = useState(false);
   const sourceLink = buildPdfUrl(message.sourceLink || message.highlightedPdfPath);
+  const hasSources = !isUser && (message.sources?.length || message.documentName);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => setVisible(true));
     return () => window.cancelAnimationFrame(frame);
   }, []);
 
+  const handleCopy = useCallback(() => {
+    navigator.clipboard?.writeText(message.content || "").then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  }, [message.content]);
+
   return (
     <article
       className={`messageRow ${isUser ? "messageRowUser" : ""}`}
       style={{
         maxWidth: 900,
-        margin: "0 auto 24px",
+        margin: "0 auto 20px",
         opacity: visible ? 1 : 0,
         transform: visible ? "translateY(0)" : "translateY(8px)",
-        transition: "opacity 0.24s ease, transform 0.24s ease",
+        transition: "opacity 0.22s ease, transform 0.22s ease",
       }}
     >
-      <div className="messageAvatar" style={{ background: isUser ? "rgba(79, 140, 255, 0.14)" : "rgba(148, 163, 184, 0.08)" }}>
-        {isUser ? <UserRound size={16} /> : <Bot size={16} />}
+      <div
+        className="messageAvatar"
+        style={{
+          width: 32,
+          height: 32,
+          borderRadius: 10,
+          display: "grid",
+          placeItems: "center",
+          flexShrink: 0,
+          background: isUser
+            ? "linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(38, 198, 195, 0.14))"
+            : "rgba(148, 163, 184, 0.09)",
+          border: "1px solid rgba(255,255,255,0.06)",
+        }}
+      >
+        {isUser ? <UserRound size={15} /> : <Bot size={15} />}
       </div>
 
       <div
         className={`messageBubble ${isUser ? "messageBubbleUser" : ""}`}
         style={{
-          maxWidth: 750,
-          border: "none",
-          boxShadow: "none",
-          background: isUser ? "rgba(79, 140, 255, 0.16)" : "rgba(255, 255, 255, 0.03)",
-          padding: "16px 18px",
-          borderRadius: isUser ? "24px 24px 8px 24px" : "24px 24px 24px 8px",
+          maxWidth: 740,
+          border: "1px solid",
+          borderColor: isUser ? "rgba(79, 140, 255, 0.22)" : "rgba(255,255,255,0.06)",
+          background: isUser
+            ? "linear-gradient(135deg, rgba(79, 140, 255, 0.18), rgba(38, 198, 195, 0.12))"
+            : "rgba(255, 255, 255, 0.03)",
+          padding: "14px 18px",
+          borderRadius: isUser ? "22px 22px 8px 22px" : "22px 22px 22px 8px",
+          boxShadow: isUser
+            ? "0 4px 20px rgba(79, 140, 255, 0.10)"
+            : "0 2px 12px rgba(0,0,0,0.14)",
         }}
       >
         <div className="messageHeader">
           <div>
-            <strong>{isUser ? "You" : "DockTalk Assistant"}</strong>
-            <span>{formatTime(message.timestamp)}</span>
+            <strong style={{ fontSize: 13, letterSpacing: "-0.01em" }}>
+              {isUser ? "You" : "DockTalk Assistant"}
+            </strong>
+            <span style={{ marginLeft: 8, fontSize: 11 }}>
+              {formatTime(message.timestamp)}
+              {!isUser && <MessageStatus status={message.status} />}
+            </span>
           </div>
-          {!isUser ? (
+
+          {!isUser && (
             <div className="messageActions">
               <button
                 type="button"
                 className="iconButton iconButtonSmall"
-                onClick={() => navigator.clipboard?.writeText(message.content || "")}
-                title="Copy response"
+                onClick={handleCopy}
+                title={copied ? "Copied!" : "Copy response"}
+                style={{ color: copied ? "var(--color-success)" : undefined }}
               >
-                <Copy size={14} />
+                {copied ? <Check size={13} /> : <Copy size={13} />}
               </button>
-              {message.sources?.length || message.documentName ? (
+
+              {hasSources && (
                 <button
                   type="button"
                   className="iconButton iconButtonSmall"
                   onClick={() => setExpanded((current) => !current)}
-                  title="Toggle sources"
+                  title={expanded ? "Hide sources" : "Show sources"}
+                  style={{
+                    color: expanded ? "var(--blue)" : undefined,
+                    borderColor: expanded ? "rgba(79,140,255,0.24)" : undefined,
+                    background: expanded ? "rgba(79,140,255,0.10)" : undefined,
+                  }}
                 >
-                  <FileText size={14} />
+                  <FileText size={13} />
                 </button>
-              ) : null}
+              )}
+
               <button
                 type="button"
                 className="iconButton iconButtonSmall"
@@ -94,48 +219,60 @@ function ChatMessage({ message, onRegenerate }) {
                 disabled={!onRegenerate}
                 title="Regenerate response"
               >
-                <RotateCcw size={14} />
+                <RotateCcw size={13} />
               </button>
             </div>
-          ) : null}
+          )}
         </div>
 
-        <div className="messageContent">{message.content || "Processing response..."}</div>
+        <div className="messageContent" style={{ marginTop: 8 }}>
+          {message.content || (message.status === "streaming" ? "" : "Processing response...")}
+        </div>
 
-        {!isUser && (message.sources?.length || message.documentName) ? (
+        {hasSources && (
           <>
-            <div className="sourceStrip" style={{ marginTop: 8 }}>
-              <div className="sourceChip">
-                <span>{expanded ? "Hide sources" : "View sources"}</span>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setExpanded((c) => !c)}
+              style={{
+                marginTop: 10,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "3px 8px",
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "rgba(148,163,184,0.06)",
+                color: "var(--text-muted)",
+                fontSize: 11,
+                cursor: "pointer",
+              }}
+            >
+              <FileText size={11} />
+              {expanded ? "Hide" : "View"} sources
+              {message.sources?.length ? ` (${message.sources.length})` : ""}
+            </button>
 
-            {expanded ? (
-              <div className="sourceDetails" style={{ paddingTop: 8 }}>
-                {(message.sources || []).map((source) => (
-                  <div key={`${message.id}-detail-${source}`} className="sourceDetailRow">
-                    <strong>{source.split(/[\\/]/).pop()}</strong>
-                  </div>
+            {expanded && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+                {(message.sources || []).map((source, idx) => (
+                  <SourceCard
+                    key={`${message.id}-src-${idx}`}
+                    source={source}
+                  />
                 ))}
-                {message.documentName ? (
-                  <div className="sourceDetailRow">
-                    <strong>{message.documentName}</strong>
-                    {message.documentId ? <span>Document ID: {message.documentId}</span> : null}
-                    <span>{message.pageNumber ? `Page ${message.pageNumber}` : "Document reference"}</span>
-                  </div>
-                ) : null}
-                {sourceLink ? (
-                  <div className="sourceDetailRow">
-                    <strong>Source link</strong>
-                    <a className="previewLink" href={sourceLink} target="_blank" rel="noreferrer">
-                      Open source
-                    </a>
-                  </div>
-                ) : null}
+                {message.documentName && (
+                  <SourceCard
+                    source={message.documentName}
+                    documentId={message.documentId}
+                    pageNumber={message.pageNumber}
+                    sourceLink={sourceLink}
+                  />
+                )}
               </div>
-            ) : null}
+            )}
           </>
-        ) : null}
+        )}
       </div>
     </article>
   );

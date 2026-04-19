@@ -26,11 +26,12 @@ export default function Header({
   user,
   secondaryAction,
   profileMenuItems,
+  compact = false,
   onLogout,
 }) {
   return (
     <header
-      className="workspaceHeader"
+      className={`workspaceHeader ${compact ? "workspaceHeaderCompact" : ""}`}
       style={{
         flexShrink: 0,
         position: "relative",
@@ -50,6 +51,7 @@ export default function Header({
           value={searchValue}
           onChange={onSearchChange}
           placeholder={searchPlaceholder}
+          compact={compact}
         />
 
         {secondaryAction ? (

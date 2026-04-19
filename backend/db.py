@@ -138,6 +138,13 @@ def ensure_policy_documents_schema():
                     )
                 )
 
+            if "tenant_id" not in user_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN tenant_id VARCHAR(255) NOT NULL DEFAULT 'default'"
+                    )
+                )
+
             refreshed_user_columns={column["name"] for column in inspect(connection).get_columns("users")}
             if "portal_role" in refreshed_user_columns and "role" in refreshed_user_columns:
                 connection.execute(
@@ -169,6 +176,13 @@ def ensure_policy_documents_schema():
                     )
                 )
 
+            if "tenant_id" not in chat_columns:
+                connection.execute(
+                    text(
+                        "ALTER TABLE chat_history ADD COLUMN tenant_id VARCHAR(255) NOT NULL DEFAULT 'default'"
+                    )
+                )
+
             refreshed_chat_columns={column["name"] for column in inspect(connection).get_columns("chat_history")}
 
             if "conversation_id" in refreshed_chat_columns:
@@ -191,7 +205,6 @@ def ensure_policy_documents_schema():
 
     if not inspector.has_table("policy_documents"):
         return
-
     with engine.begin() as connection:
 
         current_columns={column["name"] for column in inspect(connection).get_columns("policy_documents")}
@@ -206,6 +219,13 @@ def ensure_policy_documents_schema():
             connection.execute(
                 text(
                     "ALTER TABLE policy_documents ADD COLUMN storage_backend VARCHAR(50) NOT NULL DEFAULT 'supabase'"
+                )
+            )
+
+        if "tenant_id" not in current_columns:
+            connection.execute(
+                text(
+                    "ALTER TABLE policy_documents ADD COLUMN tenant_id VARCHAR(255) NOT NULL DEFAULT 'default'"
                 )
             )
 
@@ -271,6 +291,9 @@ def ensure_policy_documents_schema():
         if "last_processed" not in current_columns:
             connection.execute(text("ALTER TABLE policy_documents ADD COLUMN last_processed DATETIME NULL"))
 
+        if "document_hash" not in current_columns:
+            connection.execute(text("ALTER TABLE policy_documents ADD COLUMN document_hash VARCHAR(64) NULL"))
+
         refreshed_columns={column["name"] for column in inspect(connection).get_columns("policy_documents")}
 
         if "original_filename" in refreshed_columns:
@@ -329,9 +352,10 @@ def ensure_policy_documents_schema():
             connection.execute(
                 text(
                     "UPDATE policy_documents "
-                    "SET vector_collection = 'docktalk_assistant' "
+                    "SET vector_collection = :coll "
                     "WHERE vector_collection IS NULL OR vector_collection = ''"
-                )
+                ),
+                {"coll": __import__('os').getenv("QDRANT_COLLECTION_NAME", "documents")},
             )
 
 

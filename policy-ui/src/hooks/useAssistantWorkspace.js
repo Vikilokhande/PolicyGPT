@@ -198,7 +198,7 @@ function removeDocumentFromList(documents, document) {
 function getNormalizedBackendDocumentId(document) {
   const normalizedId = Number(document?.backendDocumentId ?? document?.id);
 
-  if (!Number.isFinite(normalizedId) || Number.isNaN(normalizedId)) {
+  if (!Number.isFinite(normalizedId) || Number.isNaN(normalizedId) || normalizedId <= 0) {
     return null;
   }
 
@@ -279,6 +279,7 @@ export default function useAssistantWorkspace({
   const [searchValue, setSearchValue] = useState("");
   const [historySearch, setHistorySearch] = useState("");
   const [searchScope, setSearchScope] = useState(() => deriveDefaultScope(role));
+  const [serviceMode, setServiceMode] = useState("company");  // personal | company | hybrid
   const [activeDocumentId, setActiveDocumentId] = useState("");
   const [hydrated, setHydrated] = useState(false);
   const [serverDocuments, setServerDocuments] = useState([]);
@@ -762,6 +763,7 @@ export default function useAssistantWorkspace({
     const payload = {
       question: value,
       scope: searchScope,
+      mode: serviceMode,  // personal | company | hybrid
       documentId: activeDocument?.documentId || "",
       conversationId: requestConversationId,
       conversationTitle:
@@ -1093,7 +1095,12 @@ export default function useAssistantWorkspace({
       return false;
     }
 
-    const actionId = document.backendDocumentId;
+    const actionId = getNormalizedBackendDocumentId(document);
+
+    if (actionId === null) {
+      pushToast("Invalid document ID.", "error");
+      return false;
+    }
 
     setDocumentActionState((current) => ({
       ...current,
@@ -1130,6 +1137,13 @@ export default function useAssistantWorkspace({
         return false;
       }
 
+      const fallbackMessage =
+        action === "delete"
+          ? `${document.name} deleted successfully.`
+          : action === "reindex"
+            ? `${document.name} reindex started successfully.`
+            : `${document.name} replacement uploaded successfully.`;
+      pushToast(result?.message || fallbackMessage);
       return result;
     } catch (error) {
       const message = getPolicyErrorMessage(error, "Unable to complete that document action.");
@@ -1159,6 +1173,7 @@ export default function useAssistantWorkspace({
     historySyncState,
     searchScope,
     searchValue,
+    serviceMode,
     sessions,
     statusLabel,
     toasts,
@@ -1174,6 +1189,7 @@ export default function useAssistantWorkspace({
     setHistorySearch,
     setSearchScope,
     setSearchValue,
+    setServiceMode,
     startNewChat,
     notifyInputBlur,
     notifyInputFocus,

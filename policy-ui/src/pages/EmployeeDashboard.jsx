@@ -154,6 +154,8 @@ export default function EmployeeDashboard() {
                   onInputBlur={assistant.notifyInputBlur}
                   searchScope={assistant.searchScope}
                   onChangeScope={assistant.setSearchScope}
+                  serviceMode={assistant.serviceMode}
+                  onChangeServiceMode={assistant.setServiceMode}
                   activeDocument={assistant.activeDocument}
                   documents={assistant.filteredDocuments}
                   onSelectDocument={assistant.selectDocument}

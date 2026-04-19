@@ -1,5 +1,6 @@
 from .vector_filters import (
     FilteredVectorQueryError,
+    StrictFilterEnforcementError,
     extract_filter_keys,
     extract_filter_types,
     is_vector_id_lookup_error,
@@ -38,6 +39,7 @@ from .vector_snapshots import (
 
 __all__ = [
     "FilteredVectorQueryError",
+    "StrictFilterEnforcementError",
     "_env_float",
     "_run_with_timeout",
     "accessible_snapshot_documents",

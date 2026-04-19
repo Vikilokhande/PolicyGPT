@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from typing import Optional
 
 from backend.db import get_db
 from backend.models import Role, User
@@ -30,13 +31,32 @@ def role_to_value(role):
     return role.value if hasattr(role, "value") else role
 
 
+def _normalize_portal_role_value(role_value) -> str:
+    normalized_role = str(role_value or "").strip().lower()
+
+    if normalized_role == "management":
+        return "admin"
+
+    if normalized_role in {"admin", "hr", "employee"}:
+        return normalized_role
+
+    return ""
+
+
 def resolve_portal_role(user: User) -> str:
-    portal_role = str(getattr(user, "portal_role", "") or "").strip().lower()
+    explicit_portal_role = _normalize_portal_role_value(getattr(user, "portal_role", ""))
+    legacy_portal_role = _normalize_portal_role_value(role_to_value(getattr(user, "role", None)))
 
-    if portal_role in VALID_PORTAL_ROLES:
-        return portal_role
+    if explicit_portal_role in {"admin", "hr"}:
+        return explicit_portal_role
 
-    return str(role_to_value(user.role) or "employee").strip().lower()
+    if legacy_portal_role == "admin":
+        return "admin"
+
+    if explicit_portal_role:
+        return explicit_portal_role
+
+    return legacy_portal_role or "employee"
 
 
 def normalize_role_input(role):
@@ -59,13 +79,12 @@ class AuthPayload(BaseModel):
 
 
 class RegisterPayload(BaseModel):
-    employee_id: str
-    name: str
+    employee_id: Optional[str] = None
+    name: Optional[str] = None
     username: str
     email: str
-    phone: str
+    phone: Optional[str] = None
     password: str
-    role: str = "employee"
 
 
 def hash_password(password: str):
@@ -109,18 +128,24 @@ def read_token(token: str):
 
 
 def serialize_user(user: User):
-    portal_role = resolve_portal_role(user)
+    portal_role_value = resolve_portal_role(user)
+    # Normalize: management → admin for frontend routing
+    if portal_role_value == "management":
+        portal_role_value = "admin"
     return {
         "employee_id": user.employee_id,
         "name": user.name,
         "username": user.username,
         "email": user.email,
         "phone": user.phone,
-        "role": portal_role,
+        "tenant_id": user.tenant_id,
+        "role": portal_role_value,          # employee | admin | hr
+        "portal_role": portal_role_value,   # explicit field for frontend routing
         "token": sign_payload(
             {
                 "username": user.username,
-                "role": portal_role,
+                "user_id": user.id,
+                "tenant_id": user.tenant_id,
             }
         ),
     }
@@ -144,11 +169,7 @@ def get_current_user(
     return user
 
 
-def require_admin(current_user: User = Depends(get_current_user)):
-    if normalize_role_input(current_user.role) != Role.management:
-        raise HTTPException(403, "Admin only")
-
-    return current_user
+# Removed require_admin and role checks
 
 
 @router.post("/register")
@@ -173,8 +194,9 @@ def register(data: RegisterPayload, db: Session = Depends(get_db)):
             email=data.email,
             phone=data.phone,
             password=hash_password(data.password),
-            role=normalize_role_input(data.role),
-            portal_role=(data.role or "employee").strip().lower(),
+            tenant_id="default",
+            role=Role.employee, # Keep legacy role field explicitly as employee
+            portal_role="employee"
         )
 
         db.add(user)
@@ -205,13 +227,18 @@ def login(data: AuthPayload, db: Session = Depends(get_db)):
 
 @router.get("/me")
 def me(current_user: User = Depends(get_current_user)):
+    portal_role_value = resolve_portal_role(current_user)
+    if portal_role_value == "management":
+        portal_role_value = "admin"
     return {
         "employee_id": current_user.employee_id,
         "username": current_user.username,
         "name": current_user.name,
         "email": current_user.email,
         "phone": current_user.phone,
-        "role": resolve_portal_role(current_user),
+        "tenant_id": current_user.tenant_id,
+        "role": portal_role_value,
+        "portal_role": portal_role_value,
     }
 
 

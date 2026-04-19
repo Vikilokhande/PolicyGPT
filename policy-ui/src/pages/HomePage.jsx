@@ -15,6 +15,8 @@ import {
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getDashboardPath } from "../utils/roles";
+import systemOverviewVisual from "../assets/home-system-overview.svg";
+import workspaceOverviewVisual from "../assets/home-workspace-visual.svg";
 
 const quickTags = ["Policies", "Workflows", "HR requests", "Analytics"];
 
@@ -60,6 +62,35 @@ const featureCards = [
     description: "Track adoption, document usage, and query activity with the analytics views already available in the platform.",
     icon: BarChart3,
     accentClassName: "homeFeatureIconSlate",
+  },
+];
+
+const heroMetrics = [
+  { value: "3", label: "Role-aware portals" },
+  { value: "100%", label: "Current workflows preserved" },
+  { value: "2", label: "Direct entry paths" },
+];
+
+const overviewCards = [
+  {
+    title: "Workspace preview",
+    description:
+      "Show the assistant experience up front, then continue into the same employee, HR, and admin chat routes after sign-in.",
+    image: workspaceOverviewVisual,
+    imageAlt: "Illustration of the DockTalk assistant workspace",
+    tag: "Chat workspace",
+    linkTo: "/login",
+    linkLabel: "Login to continue",
+  },
+  {
+    title: "System overview",
+    description:
+      "Explain how login, registration, role routing, chat, documents, requests, and analytics fit together without changing endpoints.",
+    image: systemOverviewVisual,
+    imageAlt: "Illustration of the DockTalk system overview and role-based routing",
+    tag: "Routing overview",
+    linkTo: "/register",
+    linkLabel: "Register a user",
   },
 ];
 
@@ -165,6 +196,14 @@ export default function HomePage() {
 
             <aside className="homeHeroAside">
               <div className="homePreviewCard">
+                <div className="homePreviewVisualShell">
+                  <img
+                    src={workspaceOverviewVisual}
+                    alt="Preview of the DockTalk workspace layout"
+                    className="homePreviewVisual"
+                  />
+                </div>
+
                 <div className="homePreviewHeader">
                   <span className="homePreviewHeaderIcon">
                     <ShieldCheck size={24} strokeWidth={2.1} />
@@ -177,6 +216,15 @@ export default function HomePage() {
                       them.
                     </span>
                   </div>
+                </div>
+
+                <div className="homeMetricStrip" aria-label="System summary">
+                  {heroMetrics.map(({ value, label }) => (
+                    <div className="homeMetricCard" key={label}>
+                      <strong>{value}</strong>
+                      <span>{label}</span>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="homePreviewList">
@@ -194,6 +242,39 @@ export default function HomePage() {
                 </div>
               </div>
             </aside>
+          </section>
+
+          <section className="homeOverviewSection glassPanel">
+            <div className="sectionHeading homeSectionHeading">
+              <div>
+                <span className="eyebrow">System Overview</span>
+                <h2>A clearer front door for the same DockTalk platform</h2>
+              </div>
+              <p>
+                The landing page introduces the product visually, keeps login and
+                registration one click away, and leaves the existing protected
+                routes untouched.
+              </p>
+            </div>
+
+            <div className="homeOverviewGrid">
+              {overviewCards.map(({ title, description, image, imageAlt, tag, linkTo, linkLabel }) => (
+                <article className="homeOverviewCard" key={title}>
+                  <div className="homeOverviewImageWrap">
+                    <span className="homeOverviewBadge">{tag}</span>
+                    <img src={image} alt={imageAlt} className="homeOverviewImage" />
+                  </div>
+                  <div className="homeOverviewBody">
+                    <h3>{title}</h3>
+                    <p>{description}</p>
+                    <Link className="ghostButton homeOverviewLink" to={linkTo}>
+                      {linkLabel}
+                      <ArrowRight size={16} strokeWidth={2.1} />
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
           </section>
 
           <section className="homeFeatureSection">

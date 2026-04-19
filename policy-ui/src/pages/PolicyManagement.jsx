@@ -4,6 +4,8 @@ import UploadDropzone from "../upload/UploadDropzone";
 import { getDocumentModeLabel, uploadDocumentWithProgress } from "../services/documentService";
 import IconButton from "../ui/IconButton";
 
+const DELETE_FADE_MS = 180;
+
 function formatDate(value) {
   if (!value) {
     return "Recently added";
@@ -18,7 +20,9 @@ function formatDate(value) {
 }
 
 function getDocumentActionId(document) {
-  return Number.isFinite(document?.backendDocumentId) ? document.backendDocumentId : null;
+  return Number.isFinite(document?.backendDocumentId) && document.backendDocumentId > 0
+    ? document.backendDocumentId
+    : null;
 }
 
 export default function PolicyManagement({
@@ -37,6 +41,7 @@ export default function PolicyManagement({
   const [documentMode, setDocumentMode] = useState("permanent");
   const [actionHint, setActionHint] = useState("");
   const [pendingUpdateDocument, setPendingUpdateDocument] = useState(null);
+  const [departingDocumentIds, setDepartingDocumentIds] = useState({});
   const updateInputRef = useRef(null);
   const autoUploadKeyRef = useRef("");
   const safeDocuments = useMemo(() => (Array.isArray(documents) ? documents : []), [documents]);
@@ -54,6 +59,24 @@ export default function PolicyManagement({
       return content.includes(query);
     });
   }, [safeDocuments, searchValue]);
+
+  const setDocumentDeparting = useCallback((documentId, departing) => {
+    if (documentId === null) {
+      return;
+    }
+
+    setDepartingDocumentIds((current) => {
+      const nextState = { ...current };
+
+      if (departing) {
+        nextState[documentId] = true;
+      } else {
+        delete nextState[documentId];
+      }
+
+      return nextState;
+    });
+  }, []);
 
   const handleUpload = useCallback(async () => {
     if (!file || uploading) {
@@ -108,8 +131,20 @@ export default function PolicyManagement({
 
   async function handleAction(action, document, options = {}) {
     setActionHint("");
+    const actionId = getDocumentActionId(document);
+    const isDeleteAction = action === "delete" && actionId !== null;
+
+    if (isDeleteAction) {
+      setDocumentDeparting(actionId, true);
+      await new Promise((resolve) => window.setTimeout(resolve, DELETE_FADE_MS));
+    }
+
     try {
       const result = await onDocumentAction?.(action, document, options);
+
+      if (result === false && isDeleteAction) {
+        setDocumentDeparting(actionId, false);
+      }
 
       if (result !== false) {
         setActionHint(
@@ -121,8 +156,15 @@ export default function PolicyManagement({
         );
       }
     } catch (actionError) {
+      if (isDeleteAction) {
+        setDocumentDeparting(actionId, false);
+      }
       console.error(`Document ${action} failed`, actionError);
       setError(actionError?.message || "Unable to complete that document action.");
+    } finally {
+      if (isDeleteAction) {
+        window.setTimeout(() => setDocumentDeparting(actionId, false), 700);
+      }
     }
   }
 
@@ -221,6 +263,7 @@ export default function PolicyManagement({
             filteredDocuments.map((document) => {
                 const actionId = getDocumentActionId(document);
                 const actionBusy = actionId !== null ? Boolean(documentActionState[actionId]) : false;
+                const isDeparting = actionId !== null ? Boolean(departingDocumentIds[actionId]) : false;
                 const actionDisabledReason = document.isActionable
                   ? ""
                   : document.temporary
@@ -239,6 +282,10 @@ export default function PolicyManagement({
                       borderRadius: 16,
                       border: "1px solid var(--border)",
                       background: "rgba(148, 163, 184, 0.05)",
+                      opacity: isDeparting ? 0 : 1,
+                      transform: isDeparting ? "translateX(18px) scale(0.985)" : "translateX(0) scale(1)",
+                      pointerEvents: isDeparting ? "none" : "auto",
+                      transition: "opacity 0.18s ease, transform 0.18s ease",
                     }}
                     >
                     <div style={{ minWidth: 0, flex: 1, display: "grid", gap: 8 }}>
@@ -288,7 +335,7 @@ export default function PolicyManagement({
                         iconOnly
                         quiet
                         compact
-                        disabled={!document.isActionable || actionBusy}
+                        disabled={!document.isActionable || actionBusy || isDeparting}
                         onClick={() => openUpdatePicker(document)}
                       />
                       <IconButton
@@ -299,18 +346,18 @@ export default function PolicyManagement({
                         iconOnly
                         quiet
                         compact
-                        disabled={!document.isActionable || actionBusy}
+                        disabled={!document.isActionable || actionBusy || isDeparting}
                         onClick={() => handleAction("reindex", document)}
                       />
                       <IconButton
-                        icon={actionBusy && documentActionState[actionId] === "delete" ? "spinner" : "delete"}
-                        iconClassName={actionBusy && documentActionState[actionId] === "delete" ? "spin" : ""}
+                        icon={isDeparting || (actionBusy && documentActionState[actionId] === "delete") ? "spinner" : "delete"}
+                        iconClassName={isDeparting || (actionBusy && documentActionState[actionId] === "delete") ? "spin" : ""}
                         label="Delete document"
-                        title={actionDisabledReason || "Delete document"}
+                        title={isDeparting ? "Deleting document..." : actionDisabledReason || "Delete document"}
                         iconOnly
                         quiet
                         compact
-                        disabled={!document.isActionable || actionBusy}
+                        disabled={!document.isActionable || actionBusy || isDeparting}
                         onClick={() => handleAction("delete", document)}
                       />
                     </div>

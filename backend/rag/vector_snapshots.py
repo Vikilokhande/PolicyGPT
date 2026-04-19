@@ -29,20 +29,21 @@ def get_vector_documents_snapshot():
 
     for offset in range(0, collection_count, config.VECTOR_SNAPSHOT_PAGE_SIZE):
         try:
-            vector_adapter = get_vector_store_adapter(vector_db)
-            records = _run_with_timeout(
-                "vector_snapshot_page",
-                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-                vector_adapter.get,
-                include=["documents", "metadatas"],
+            points, _ = vector_db.scroll(
+                collection_name=config.VECTOR_COLLECTION_NAME,
                 limit=min(config.VECTOR_SNAPSHOT_PAGE_SIZE, collection_count - offset),
                 offset=offset,
+                with_payload=True
             )
+            records = {
+                "documents": [p.payload.get("text", "") for p in points],
+                "metadatas": [p.payload for p in points]
+            }
         except TimeoutError:
             log_event("vector_snapshot_timeout", offset=offset, collection_count=collection_count)
             break
-        except Exception:
-            logger.exception("Could not load vector snapshot page for lexical fallback.")
+        except Exception as e:
+            logger.warning(f"Qdrant operation failed: {str(e)}")
             break
 
         raw_documents = records.get("documents", []) or []
@@ -75,16 +76,18 @@ def get_vector_hierarchy_index():
 
     for offset in range(0, collection_count, config.VECTOR_SNAPSHOT_PAGE_SIZE):
         try:
-            records = _run_with_timeout(
-                "vector_hierarchy_index_page",
-                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-                vector_db._collection.get,
-                include=["metadatas"],
+            points, _ = vector_db.scroll(
+                collection_name=config.VECTOR_COLLECTION_NAME,
                 limit=min(config.VECTOR_SNAPSHOT_PAGE_SIZE, collection_count - offset),
                 offset=offset,
+                with_payload=True
             )
-        except Exception:
-            logger.exception("Could not build vector hierarchy index page.")
+            records = {
+                "ids": [p.id for p in points],
+                "metadatas": [p.payload for p in points]
+            }
+        except Exception as e:
+            logger.warning(f"Qdrant operation failed: {str(e)}")
             break
 
         record_ids = records.get("ids", []) or []
@@ -120,14 +123,14 @@ def get_document_section_index():
 def get_vector_metadata_keys_snapshot():
     try:
         vector_db = get_retrieval_vector_db()
-        records = _run_with_timeout(
-            "vector_metadata_keys",
-            config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-            vector_db._collection.get,
-            include=["metadatas"],
+        points, _ = vector_db.scroll(
+            collection_name=config.VECTOR_COLLECTION_NAME,
             limit=25,
+            with_payload=True
         )
-    except Exception:
+        records = {"metadatas": [p.payload for p in points]}
+    except Exception as e:
+        logger.warning(f"Qdrant operation failed: {str(e)}")
         return tuple()
 
     keys = {
@@ -143,14 +146,14 @@ def get_vector_metadata_keys_snapshot():
 def get_vector_metadata_types_snapshot():
     try:
         vector_db = get_retrieval_vector_db()
-        records = _run_with_timeout(
-            "vector_metadata_types",
-            config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-            vector_db._collection.get,
-            include=["metadatas"],
+        points, _ = vector_db.scroll(
+            collection_name=config.VECTOR_COLLECTION_NAME,
             limit=100,
+            with_payload=True
         )
-    except Exception:
+        records = {"metadatas": [p.payload for p in points]}
+    except Exception as e:
+        logger.warning(f"Qdrant operation failed: {str(e)}")
         return {}
 
     field_types = {}
@@ -163,16 +166,16 @@ def get_vector_metadata_types_snapshot():
     return {key: sorted(value_types) for key, value_types in field_types.items()}
 
 
-def accessible_snapshot_documents(user_role: str, scope: str, document_id: str = "", user_id: str = ""):
+def accessible_snapshot_documents(tenant_id: str, scope: str, document_id: str = "", user_id: str = ""):
     return [
         chunk
         for chunk in get_vector_documents_snapshot()
-        if matches_chunk_scope(chunk, user_role, scope, document_id, user_id)
+        if matches_chunk_scope(chunk, tenant_id, scope, document_id, user_id)
     ]
 
 
-def safe_default_documents(user_role: str, scope: str, document_id: str = "", user_id: str = ""):
-    accessible_documents = accessible_snapshot_documents(user_role, scope, document_id, user_id)
+def safe_default_documents(tenant_id: str, scope: str, document_id: str = "", user_id: str = ""):
+    accessible_documents = accessible_snapshot_documents(tenant_id, scope, document_id, user_id)
     deduped_accessible_documents = merge_snapshot_documents(accessible_documents)
     if deduped_accessible_documents:
         grouped_documents = {}
@@ -189,10 +192,10 @@ def safe_default_documents(user_role: str, scope: str, document_id: str = "", us
     return merge_snapshot_documents(list(get_vector_documents_snapshot()))[:config.TOP_K_RESULTS]
 
 
-def filter_vector_results(candidates, user_role: str, scope: str, document_id: str = "", user_id: str = ""):
+def filter_vector_results(candidates, tenant_id: str, scope: str, document_id: str = "", user_id: str = ""):
     return [
         (document, score)
         for document, score in candidates
         if is_active_document_id(document.metadata.get("document_id"))
-        and matches_chunk_scope(document, user_role, scope, document_id, user_id)
+        and matches_chunk_scope(document, tenant_id, scope, document_id, user_id)
     ]

@@ -8,13 +8,16 @@ export function normalizeAuthUser(data) {
     return null;
   }
 
+  const resolvedRole = data.portal_role || data.role || "employee";
+
   return {
     employee_id: data.employee_id || "",
     name: data.name || "",
     username: data.username || "",
     email: data.email || "",
     phone: data.phone || "",
-    role: normalizeRole(data.role || "employee") || "employee",
+    role: normalizeRole(resolvedRole) || "employee",
+    portal_role: normalizeRole(resolvedRole) || "employee",
     token: data.token || "",
   };
 }

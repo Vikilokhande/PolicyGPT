@@ -87,6 +87,7 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
       : {
           question: question?.question || "",
           scope: question?.scope || "all",
+          mode: question?.mode || "",
           document_id: question?.documentId || question?.document_id || "",
           conversation_id: question?.conversationId || question?.conversation_id || "",
           conversation_title: question?.conversationTitle || question?.conversation_title || "",
@@ -267,6 +268,7 @@ export async function getPolicySources(question, token) {
       : {
           question: question?.question || "",
           scope: question?.scope || "all",
+          mode: question?.mode || "",
           document_id: question?.documentId || question?.document_id || "",
         };
 

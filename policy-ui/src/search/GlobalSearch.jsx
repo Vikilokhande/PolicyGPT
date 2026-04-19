@@ -4,9 +4,10 @@ export default function GlobalSearch({
   value,
   onChange,
   placeholder = "Search",
+  compact = false,
 }) {
   return (
-    <label className="headerSearch">
+    <label className={`headerSearch ${compact ? "headerSearchCompact" : ""}`}>
       <Search size={16} />
       <input
         value={value}

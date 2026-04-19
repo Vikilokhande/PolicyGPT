@@ -80,13 +80,14 @@ export default function WorkspaceShell({
           user={user}
           secondaryAction={secondaryAction}
           profileMenuItems={profileMenuItems}
+          compact={isChatRoute}
           onLogout={() => {
             logout();
             navigate("/login", { replace: true });
           }}
         />
         <main
-          className="workspaceContent"
+          className={`workspaceContent ${isChatRoute ? "workspaceContentChat" : ""}`}
           style={{
             display: "flex",
             flexDirection: "column",

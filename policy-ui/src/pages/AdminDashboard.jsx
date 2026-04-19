@@ -9,6 +9,7 @@ import { updateHrRequest } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
 const PolicyManagement = lazy(() => import("./PolicyManagement"));
+const CompanyDocumentsPage = lazy(() => import("./CompanyDocumentsPage"));
 const UserAnalytics = lazy(() => import("./UserAnalytics"));
 const QueriesPage = lazy(() => import("./QueriesPage"));
 const AdminRequestsPage = lazy(() => import("./AdminRequestsPage"));
@@ -79,6 +80,7 @@ export default function AdminDashboard() {
       title: "Management",
       items: [
         { label: "Policies", to: "/admin/policies", icon: "FileText" },
+        { label: "Company Docs", to: "/admin/company-docs", icon: "Building2" },
         { label: "Users", to: "/admin/users", icon: "Users" },
         { label: "Requests", to: "/admin/requests", icon: "Briefcase" },
       ],
@@ -180,6 +182,8 @@ export default function AdminDashboard() {
                   onInputBlur={assistant.notifyInputBlur}
                   searchScope={assistant.searchScope}
                   onChangeScope={assistant.setSearchScope}
+                  serviceMode={assistant.serviceMode}
+                  onChangeServiceMode={assistant.setServiceMode}
                   activeDocument={assistant.activeDocument}
                   documents={assistant.filteredDocuments}
                   onSelectDocument={assistant.selectDocument}
@@ -204,6 +208,17 @@ export default function AdminDashboard() {
               }
             />
             <Route path="assistant" element={<Navigate to="../chat" replace />} />
+            <Route
+              path="company-docs"
+              element={
+                <CompanyDocumentsPage
+                  token={token}
+                  onUploadComplete={handlePolicyUpload}
+                  onDocumentAction={assistant.runDocumentAction}
+                  documentActionState={assistant.documentActionState}
+                />
+              }
+            />
             <Route path="settings" element={<AdminSettingsPage snapshot={snapshot} />} />
             <Route
               path="profile"

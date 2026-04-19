@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from backend.core import log_event, normalize_role, save_chat_history
+from backend.core import log_event, save_chat_history
 from backend.models import Document, User
 from backend.rag import config as rag_config
 from backend.services.document_loader import cleanup_file
@@ -20,12 +20,28 @@ SMALL_TALK_REDIRECT_MESSAGE = rag_config.SMALL_TALK_REDIRECT_MESSAGE
 
 
 class DocumentActionPayload(BaseModel):
-    document_id: int | None = None
-    id: int | None = None
+    document_id: int | str | None = None
+    id: int | str | None = None
 
     @property
     def resolved_document_id(self) -> int | None:
-        return self.document_id if self.document_id is not None else self.id
+        for raw_value in (self.document_id, self.id):
+            if raw_value is None:
+                continue
+
+            normalized = str(raw_value).strip()
+            if not normalized:
+                continue
+
+            try:
+                parsed = int(normalized)
+            except (TypeError, ValueError):
+                continue
+
+            if parsed > 0:
+                return parsed
+
+        return None
 
 
 class ChatRenamePayload(BaseModel):
@@ -72,9 +88,9 @@ def document_owner_id(document: Document, fallback_user_id: int) -> int:
 
 
 def can_manage_document(current_user: User, document: Document) -> bool:
-    if normalize_role(current_user.role) == "management":
+    if resolve_portal_role(current_user) == "admin":
         return True
-    return document.document_type != "policy" and document.uploaded_by == current_user.id
+    return int(document.uploaded_by or 0) == int(current_user.id or 0)
 
 
 def authorized_document(document_id: str, current_user: User, db: Session):

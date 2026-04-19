@@ -5,7 +5,7 @@ from backend.db import SessionLocal
 from backend.models import Document
 from backend.services.document_loader import cleanup_file
 from backend.services.document_runtime_cache import invalidate_document_runtime_cache, refresh_document_runtime_cache
-from backend.services.document_service import has_pending_documents
+from backend.services.document_service import has_pending_documents, upsert_document
 from backend.services.document_status import (
     DOCUMENT_STATUS_ACTIVE,
     DOCUMENT_STATUS_DELETED,
@@ -14,13 +14,157 @@ from backend.services.document_status import (
     normalize_document_status,
 )
 from backend.services.storage_adapter import delete_document_asset
-from backend.services.supabase_storage import SupabaseStorageError, get_cached_pdf_list, has_cached_pdf_list
+from backend.services.supabase_storage import (
+    SupabaseStorageError,
+    get_cached_pdf_list,
+    has_cached_pdf_list,
+    refresh_pdf_list_cache,
+    _fallback_public_url,
+)
 from backend.services.vector_context import sync_document_contexts, unregister_document_context
 
 from .documents import delete_document_vectors, is_document_job_running, start_document_reindex_job
 from .rag import VECTOR_COLLECTION_NAME, bump_vector_cache_version, get_policy_chunks, invalidate_vector_integrity_cache, log_event
 
 logger = logging.getLogger(__name__)
+
+
+def import_unregistered_supabase_documents() -> int:
+    """
+    Scan Supabase storage and create MySQL records for any PDFs that are not
+    yet registered in the `policy_documents` table.
+
+    This handles documents that were manually uploaded to Supabase (via the
+    dashboard or any other path that bypassed the /upload API route) and are
+    therefore invisible to the RAG pipeline.
+
+    Returns the number of newly-registered documents.
+    """
+    # Ensure the Supabase file list cache is fresh
+    try:
+        items = refresh_pdf_list_cache()
+    except SupabaseStorageError:
+        logger.warning("import_unregistered_supabase_documents: could not list Supabase bucket — skipping.")
+        return 0
+
+    if not items:
+        return 0
+
+    # Collect all filenames currently present in the bucket
+    supabase_filenames: set[str] = set()
+    for item in items:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("filename") or item.get("path") or item.get("Key") or ""
+        else:
+            name = getattr(item, "name", None) or str(item or "")
+        normalized = Path(str(name or "")).name.strip()
+        if normalized.lower().endswith(".pdf"):
+            supabase_filenames.add(normalized)
+
+    if not supabase_filenames:
+        return 0
+
+    # Load filenames already registered in MySQL
+    with SessionLocal() as session:
+        existing_filenames = {
+            row.filename
+            for row in session.query(Document.filename).all()
+            if row.filename
+        }
+
+    unregistered = supabase_filenames - existing_filenames
+    if not unregistered:
+        log_event(
+            "supabase_import_scan",
+            supabase_count=len(supabase_filenames),
+            mysql_count=len(existing_filenames),
+            unregistered_count=0,
+        )
+        return 0
+
+    log_event(
+        "supabase_import_found",
+        supabase_count=len(supabase_filenames),
+        mysql_count=len(existing_filenames),
+        unregistered_count=len(unregistered),
+        unregistered_files=sorted(unregistered),
+    )
+
+    import re as _re
+    import requests as _requests
+    from backend.services.supabase_storage import (
+        _get_client as _get_supabase_client,
+        _resolve_signed_url as _get_signed_url,
+        get_storage_auth_headers,
+    )
+
+    imported_count = 0
+    for filename in sorted(unregistered):
+        try:
+            # Step 1: Verify the file is actually accessible before creating a MySQL record.
+            # This prevents registering deleted or inaccessible files (which would cause
+            # FileNotFoundError every reindex cycle and crash the job thread).
+            try:
+                _client = _get_supabase_client()
+                verify_url = _get_signed_url(_client, filename) or _fallback_public_url(filename)
+            except Exception:
+                verify_url = _fallback_public_url(filename)
+
+            try:
+                head_resp = _requests.head(
+                    verify_url,
+                    headers=get_storage_auth_headers(),
+                    timeout=8,
+                    allow_redirects=True,
+                )
+                if head_resp.status_code not in {200, 206}:
+                    logger.warning(
+                        "SUPABASE_IMPORT_SKIP | file=%s status=%s — not accessible, skipping registration.",
+                        filename, head_resp.status_code,
+                    )
+                    continue
+            except Exception as verify_exc:
+                logger.warning(
+                    "SUPABASE_IMPORT_SKIP | file=%s error=%s — could not verify, skipping registration.",
+                    filename, verify_exc,
+                )
+                continue
+
+            # Step 2: File is accessible — register it in MySQL.
+            public_url = _fallback_public_url(filename)
+            original_filename = _re.sub(r"^\d{13}_", "", filename)
+
+            document_record = upsert_document(
+                filename=filename,
+                original_filename=original_filename,
+                url=public_url,
+                storage_backend="supabase",
+                local_source_path=None,
+                embedding_status=DOCUMENT_STATUS_INDEXING,
+                uploaded_by=None,
+                document_type="policy",
+                file_size=0,
+                vector_collection=VECTOR_COLLECTION_NAME,
+            )
+            imported_count += 1
+            log_event(
+                "supabase_document_imported",
+                filename=filename,
+                original_filename=original_filename,
+                document_id=str(document_record.id),
+                public_url=public_url,
+            )
+        except Exception:
+            logger.warning("import_unregistered_supabase_documents: failed to register %s", filename, exc_info=True)
+
+
+    if imported_count:
+        log_event("supabase_import_complete", newly_registered=imported_count)
+        # Refresh the cache so the new records are visible to the next sync cycle
+        refresh_document_runtime_cache()
+
+    return imported_count
+
 
 
 def _supabase_pdf_names():
@@ -47,7 +191,29 @@ def _vector_document_entry_counts():
 
     try:
         vector_db = get_vector_db()
-        records = vector_db._collection.get(include=["metadatas"])
+        try:
+            # Paginate through ALL Qdrant points.
+            # A 1000-point single-page cap misses documents when PDFs have many chunks
+            # (e.g. 19 docs x 80 chunks = 1520+ points, so only ~12 docs were ever seen).
+            all_payloads = []
+            next_offset = None
+            while True:
+                scroll_kwargs = dict(
+                    collection_name=VECTOR_COLLECTION_NAME,
+                    limit=1000,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                if next_offset is not None:
+                    scroll_kwargs["offset"] = next_offset
+                points, next_offset = vector_db.scroll(**scroll_kwargs)
+                all_payloads.extend([p.payload for p in points])
+                if next_offset is None:
+                    break  # No more pages
+            records = {"metadatas": all_payloads}
+        except Exception as e:
+            logger.warning(f"Qdrant paginated scroll failed: {str(e)}")
+            records = {"metadatas": []}
     except Exception:
         logger.warning("Could not scan vector metadata during maintenance.", exc_info=True)
         return {}, False
@@ -58,6 +224,12 @@ def _vector_document_entry_counts():
         if document_id:
             counts[document_id] = counts.get(document_id, 0) + 1
 
+    log_event(
+        "VECTOR_ENTRY_SCAN",
+        total_points=sum(counts.values()),
+        distinct_document_ids=len(counts),
+        document_ids=sorted(counts.keys()),
+    )
     return counts, True
 
 
@@ -81,10 +253,24 @@ def _build_runtime_context(document):
 def _storage_document_present(document, supabase_names):
     storage_backend = str(document.storage_backend or "").strip().lower()
     if storage_backend == "supabase":
+        # Only treat a Supabase document as missing when we have a fresh
+        # bucket listing AND the filename is absent from it.
+        # When `supabase_names` is None (cache not ready) we must NOT
+        # delete the MySQL row — the file very likely still exists.
         if supabase_names is None:
             return True
         return bool((document.filename or "").strip() and document.filename in supabase_names)
 
+    # For docs whose filename looks like a timestamped Supabase key even if
+    # storage_backend wasn't written correctly, treat them as Supabase too.
+    import re as _re
+    from pathlib import Path as _Path
+    if document.filename and _re.match(r"^\d{13}_", _Path(document.filename).name):
+        if supabase_names is None:
+            return True
+        return bool(document.filename in supabase_names)
+
+    # Local-backed documents: check the local file exists.
     local_source_path = str(document.local_source_path or "").strip()
     if local_source_path:
         return Path(local_source_path).exists()
@@ -118,6 +304,19 @@ def _queue_reindex_candidates(document_ids, *, limit: int | None = None):
 
 
 def synchronize_document_services():
+    # Step 0: Import any Supabase documents not yet registered in MySQL.
+    # This handles files that were uploaded directly to the Supabase bucket
+    # (outside the /upload API) and are therefore invisible to the pipeline.
+    try:
+        newly_imported = import_unregistered_supabase_documents()
+        if newly_imported:
+            logger.info(
+                "synchronize_document_services: imported %d previously unregistered Supabase document(s)",
+                newly_imported,
+            )
+    except Exception:
+        logger.warning("synchronize_document_services: Supabase import step failed", exc_info=True)
+
     supabase_names = None
     try:
         supabase_names = _supabase_pdf_names()

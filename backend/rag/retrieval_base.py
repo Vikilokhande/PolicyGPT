@@ -24,12 +24,12 @@ from .vector_store import (
 
 def lexical_candidates(
     question: str,
-    user_role: str,
+    tenant_id: str,
     scope: str = "company",
     document_id: str = "",
     user_id: str = "",
 ):
-    chunks = accessible_snapshot_documents(user_role, scope, document_id, user_id)
+    chunks = accessible_snapshot_documents(tenant_id, scope, document_id, user_id)
     profile = build_query_profile(question)
     requested_document_id = normalize_document_id(document_id)
 
@@ -106,9 +106,15 @@ def unfiltered_vector_candidates(vector_db, question: str, user_role: str, scope
     return dedupe_vector_candidates(raw_candidates)
 
 
-def query_vector_store(vector_db, question: str, *, k: int, filter_payload=None):
+def query_vector_store(vector_db, question: str, *, k: int, filter_payload=None, allow_unfiltered: bool = False):
     vector_question = build_query_profile(question)["vector_query"] or question
-    return similarity_search_with_optional_filter(vector_db, vector_question, k=k, filter_payload=filter_payload)
+    return similarity_search_with_optional_filter(
+        vector_db,
+        vector_question,
+        k=k,
+        filter_payload=filter_payload,
+        allow_unfiltered=allow_unfiltered,
+    )
 
 
 def raw_vector_candidates(question: str):
@@ -119,7 +125,7 @@ def raw_vector_candidates(question: str):
 def snapshot_tier_candidates(
     question: str,
     tier: str,
-    user_role: str,
+    tenant_id: str,
     scope: str,
     document_id: str = "",
     user_id: str = "",
@@ -128,7 +134,7 @@ def snapshot_tier_candidates(
     tier_documents = [
         chunk
         for chunk in get_vector_documents_snapshot()
-        if tier_matches_chunk(chunk, tier, user_role, scope, document_id, user_id)
+        if tier_matches_chunk(chunk, tier, tenant_id, scope, document_id, user_id)
     ]
     return [
         document
