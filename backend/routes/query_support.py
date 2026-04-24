@@ -4,12 +4,15 @@ from backend.core import RETRIEVAL_EMPTY_MESSAGE, format_answer_prompt
 from backend.rag import config as rag_config
 from backend.rag.answer_formatter import (
     build_summary_points,
+    concise_answer_text,
     extract_consistent_numeric_answer,
     extractive_answer_from_context,
     format_answer_section,
     query_needs_numeric_answer,
 )
 from .common import NO_RELEVANT_INFORMATION_MESSAGE, SMALL_TALK_REDIRECT_MESSAGE
+
+NOT_FOUND_IN_DOCUMENT_MESSAGE = "Not found in document"
 
 
 def fallback_response_messages() -> set[str]:
@@ -21,6 +24,8 @@ def fallback_response_messages() -> set[str]:
         "answer not found in indexed documents.",
         "not found",
         "not found.",
+        "not found in documents",
+        "not found in documents.",
         "not found in available documents.",
         "not found in indexed documents.",
         "no relevant information found in documents.",
@@ -35,7 +40,7 @@ def is_fallback_response_text(answer_text: str) -> bool:
 
 def empty_answer_payload(answer_text: str) -> dict[str, object]:
     normalized_answer = " ".join((answer_text or "").split()).strip() or NO_RELEVANT_INFORMATION_MESSAGE
-    return {"answer": normalized_answer, "summary": [normalized_answer], "sources": [], "found": False}
+    return {"answer": normalized_response_answer(normalized_answer), "source": None}
 
 
 def strip_answer_prefix(answer_text: str) -> str:
@@ -50,7 +55,11 @@ def extract_answer_text(rendered_answer: str) -> str:
     if not normalized_text:
         return ""
 
-    answer_match = re.search(r"^Answer(?:\s+\d+)?:\s*(.*?)\n\s*Summary:", normalized_text, flags=re.IGNORECASE | re.DOTALL)
+    answer_match = re.search(
+        r"^Answer(?:\s+\d+)?:\s*(.*?)(?:\n\s*Source:\s*|\n\s*Summary:\s*|\n\s*Question(?:\s+\d+)?:\s*|\Z)",
+        normalized_text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     if answer_match:
         return " ".join(answer_match.group(1).split()).strip()
     return strip_answer_prefix(normalized_text)
@@ -76,11 +85,41 @@ def normalize_context_text(text: str, *, limit: int = 900) -> str:
     return normalized[:limit].rstrip()
 
 
+def _complete_context_text(text: str, *, limit: int = 1800) -> str:
+    normalized = " ".join(str(text or "").split()).strip()
+    if len(normalized) <= limit:
+        return normalized
+
+    selected_sentences = []
+    used_chars = 0
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", normalized):
+        clean_sentence = " ".join(sentence.split()).strip()
+        if not clean_sentence:
+            continue
+        next_length = used_chars + len(clean_sentence) + (1 if selected_sentences else 0)
+        if selected_sentences and next_length > limit:
+            break
+        if not selected_sentences and len(clean_sentence) > limit:
+            return clean_sentence
+        selected_sentences.append(clean_sentence)
+        used_chars = next_length
+
+    return " ".join(selected_sentences).strip()
+
+
 def context_document_key(document) -> str:
     document_id = str(document.metadata.get("document_id") or "").strip()
     if document_id:
         return document_id
-    source_name = document.metadata.get("source_name") or document.metadata.get("source") or "unknown-source"
+    source_name = (
+        document.metadata.get("document_name")
+        or document.metadata.get("source_name")
+        or document.metadata.get("title")
+        or document.metadata.get("document_filename")
+        or document.metadata.get("filename")
+        or document.metadata.get("source")
+        or "unknown-source"
+    )
     return str(source_name).strip()
 
 
@@ -96,7 +135,15 @@ def group_context_documents(documents, *, max_documents: int = 1, max_chunks_per
                 continue
             group = {
                 "document_id": str(document.metadata.get("document_id") or "").strip(),
-                "source_name": document.metadata.get("source_name") or document.metadata.get("source") or "Unknown source",
+                "source_name": (
+                    document.metadata.get("document_name")
+                    or document.metadata.get("source_name")
+                    or document.metadata.get("title")
+                    or document.metadata.get("document_filename")
+                    or document.metadata.get("filename")
+                    or document.metadata.get("source")
+                    or "Unknown source"
+                ),
                 "section_title": str(document.metadata.get("section_title") or document.metadata.get("section") or document.metadata.get("heading") or "").strip(),
                 "pages": [],
                 "chunks": [],
@@ -126,13 +173,35 @@ def group_context_documents(documents, *, max_documents: int = 1, max_chunks_per
 
 def format_context_for_llm(documents) -> str:
     context_sections = []
-    for group in group_context_documents(documents, max_documents=4, max_chunks_per_document=4):
-        pages = ", ".join(str(page) for page in group["pages"]) or "unknown"
-        merged_content = "\n\n".join(group["chunks"]).strip()
-        if merged_content:
-            context_sections.append(
-                f"[{group['source_name']} - Pages {pages}]\nDocument ID: {group['document_id']}\nContent:\n{merged_content}"
-            )
+    seen_chunks = set()
+    for document in list(documents or [])[: rag_config.TOP_K_RESULTS]:
+        metadata = getattr(document, "metadata", {}) or {}
+        document_id = str(metadata.get("document_id") or "").strip()
+        source_name = str(
+            metadata.get("document_name")
+            or metadata.get("source_name")
+            or metadata.get("title")
+            or metadata.get("document_filename")
+            or metadata.get("filename")
+            or metadata.get("source")
+            or "Unknown source"
+        ).strip()
+        page = metadata.get("page")
+        page_label = str(page + 1) if isinstance(page, int) else "unknown"
+        chunk_id = str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip()
+        content = _complete_context_text(getattr(document, "page_content", "") or "")
+        chunk_key = (source_name, page_label, content[:160])
+        if not content or chunk_key in seen_chunks:
+            continue
+        seen_chunks.add(chunk_key)
+        header_lines = [
+            f"[{source_name} - Page {page_label}]",
+            f"Document ID: {document_id}",
+        ]
+        if chunk_id:
+            header_lines.append(f"Chunk ID: {chunk_id}")
+        header_lines.extend(["Content:", content])
+        context_sections.append("\n".join(header_lines))
     return "\n\n".join(section for section in context_sections if section.strip())
 
 
@@ -150,9 +219,11 @@ def selected_context_payload(documents):
 
 def is_not_found_answer(answer_text: str) -> bool:
     normalized_answer = " ".join((answer_text or "").split()).strip().lower()
-    return normalized_answer in {
+    exact_markers = {
         "",
         *(fallback_response_messages()),
+        "not found in document",
+        "not found in document.",
         "answer not found in available documents",
         "answer not found in indexed documents",
         "no available knowledge found.",
@@ -160,6 +231,24 @@ def is_not_found_answer(answer_text: str) -> bool:
         "no indexed knowledge found.",
         "no indexed knowledge found for this query.",
     }
+    if normalized_answer in exact_markers:
+        return True
+
+    contained_markers = {
+        "not found in document",
+        "not found in documents",
+        "answer not found in available documents",
+        "answer not found in indexed documents",
+    }
+    return any(marker in normalized_answer for marker in contained_markers)
+
+
+def normalized_response_answer(answer_text: str) -> str:
+    extracted_answer = extract_answer_text(answer_text)
+    cleaned_answer = concise_answer_text(extracted_answer or answer_text or "")
+    if not cleaned_answer or is_fallback_response_text(cleaned_answer) or is_not_found_answer(cleaned_answer):
+        return NOT_FOUND_IN_DOCUMENT_MESSAGE
+    return cleaned_answer
 
 
 def fallback_answer_from_context(documents) -> str:

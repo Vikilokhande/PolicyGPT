@@ -18,8 +18,10 @@ Key guarantees
 from __future__ import annotations
 
 import logging
+import math
 import os
 import uuid
+from functools import lru_cache
 from typing import Iterable
 
 from langchain_core.documents import Document
@@ -32,6 +34,63 @@ logger = logging.getLogger(__name__)
 
 # Embed EMBED_BATCH_SIZE chunks per call — avoids single huge embedding request
 EMBED_BATCH_SIZE: int = int(os.getenv("EMBED_BATCH_SIZE", "25"))
+QUERY_EMBEDDING_CACHE_SIZE: int = int(os.getenv("QUERY_EMBEDDING_CACHE_SIZE", "512"))
+
+
+def _normalize_embedding_text(text: str) -> str:
+    return " ".join(str(text or "").split()).strip()
+
+
+@lru_cache(maxsize=QUERY_EMBEDDING_CACHE_SIZE)
+def _cached_query_embedding(question: str) -> tuple[float, ...]:
+    from backend.rag.vector_runtime import get_embeddings
+
+    normalized_question = _normalize_embedding_text(question)
+    return tuple(get_embeddings().embed_query(normalized_question))
+
+
+@lru_cache(maxsize=4096)
+def _cached_text_embedding(text: str) -> tuple[float, ...]:
+    from backend.rag.vector_runtime import get_embeddings
+
+    normalized_text = _normalize_embedding_text(text)
+    if not normalized_text:
+        return ()
+    return tuple(get_embeddings().embed_query(normalized_text))
+
+
+def _cosine_similarity(left_vector, right_vector) -> float:
+    if not left_vector or not right_vector or len(left_vector) != len(right_vector):
+        return 0.0
+
+    numerator = sum(float(left) * float(right) for left, right in zip(left_vector, right_vector))
+    left_norm = math.sqrt(sum(float(value) * float(value) for value in left_vector))
+    right_norm = math.sqrt(sum(float(value) * float(value) for value in right_vector))
+    if left_norm <= 0.0 or right_norm <= 0.0:
+        return 0.0
+    return max(0.0, min(1.0, numerator / (left_norm * right_norm)))
+
+
+def semantic_similarity(question: str, text: str) -> float:
+    normalized_question = _normalize_embedding_text(question)
+    normalized_text = _normalize_embedding_text(text)
+    if not normalized_question or not normalized_text:
+        return 0.0
+    return _cosine_similarity(
+        _cached_query_embedding(normalized_question),
+        _cached_text_embedding(normalized_text),
+    )
+
+
+def text_similarity(left_text: str, right_text: str) -> float:
+    normalized_left = _normalize_embedding_text(left_text)
+    normalized_right = _normalize_embedding_text(right_text)
+    if not normalized_left or not normalized_right:
+        return 0.0
+    return _cosine_similarity(
+        _cached_text_embedding(normalized_left),
+        _cached_text_embedding(normalized_right),
+    )
 
 
 # ─────────────────────────── chunk ID helpers ─────────────────────────────────
@@ -213,8 +272,6 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
         filter_payload=None,
         allow_unfiltered: bool = False,
     ):
-        from backend.rag.vector_runtime import get_embeddings
-
         # ------------------------------------------------------------------
         # Build a strongly-typed Qdrant Filter.
         # An absent or empty filter is an error — callers must always pass
@@ -255,7 +312,7 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
             k,
         )
 
-        query_embedding = get_embeddings().embed_query(question)
+        query_embedding = list(_cached_query_embedding(question))
         hits = self._rs.search(
             query_embedding,
             k=k,

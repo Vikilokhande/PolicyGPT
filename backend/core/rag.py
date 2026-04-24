@@ -24,7 +24,7 @@ from backend.services.runtime_cache import TTLRuntimeCache, build_runtime_cache_
 
 VECTOR_COLLECTION_NAME = rag_config.VECTOR_COLLECTION_NAME
 RETRIEVAL_EMPTY_MESSAGE = rag_config.RETRIEVAL_EMPTY_MESSAGE
-FAST_CONTEXT_CHAR_LIMIT = max(rag_config.CONTEXT_MAX_PROMPT_TOKENS * 4, 1200)
+FAST_CONTEXT_CHAR_LIMIT = max(rag_config.CONTEXT_MAX_PROMPT_TOKENS * 4, 12000)
 _VECTOR_INTEGRITY_VALIDATED = False
 RETRIEVAL_RESULT_CACHE = TTLRuntimeCache(
     ttl_seconds=rag_config.RETRIEVAL_CACHE_TTL_SECONDS,
@@ -185,9 +185,44 @@ def _prompt_context_has_text(context: str) -> bool:
     return len(substantive_terms) >= 3
 
 
+def _limit_context_for_prompt(context: str, *, limit: int = FAST_CONTEXT_CHAR_LIMIT) -> str:
+    normalized_context = str(context or "").strip()
+    if len(normalized_context) <= limit:
+        return normalized_context
+
+    selected_blocks = []
+    used_chars = 0
+    for block in re.split(r"\n{2,}", normalized_context):
+        clean_block = block.strip()
+        if not clean_block:
+            continue
+        next_length = used_chars + len(clean_block) + (2 if selected_blocks else 0)
+        if selected_blocks and next_length > limit:
+            break
+        if not selected_blocks and len(clean_block) > limit:
+            selected_sentences = []
+            sentence_chars = 0
+            for sentence in re.split(r"(?<=[.!?])\s+", clean_block):
+                clean_sentence = sentence.strip()
+                if not clean_sentence:
+                    continue
+                next_sentence_length = sentence_chars + len(clean_sentence) + (1 if selected_sentences else 0)
+                if selected_sentences and next_sentence_length > limit:
+                    break
+                if not selected_sentences and len(clean_sentence) > limit:
+                    return clean_sentence
+                selected_sentences.append(clean_sentence)
+                sentence_chars = next_sentence_length
+            return " ".join(selected_sentences).strip()
+        selected_blocks.append(clean_block)
+        used_chars = next_length
+
+    return "\n\n".join(selected_blocks).strip()
+
+
 def format_answer_prompt(context: str, question: str) -> str:
     started = time.perf_counter()
-    normalized_context = str(context or "").strip()[:FAST_CONTEXT_CHAR_LIMIT]
+    normalized_context = _limit_context_for_prompt(context)
     normalized_question = _normalized_prompt_question(question)
     if not normalized_context:
         log_event("query_prompt_skipped", question=normalized_question[:200], context_length=len(normalized_context), reason="empty-context")

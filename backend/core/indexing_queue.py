@@ -40,6 +40,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    inspect,
     text,
 )
 from sqlalchemy.orm import Session
@@ -92,6 +93,34 @@ def _backoff_seconds(attempt: int) -> int:
     return int(delay * (0.8 + 0.4 * random.random()))
 
 
+def _queue_index_exists(connection, *, table_name: str, index_name: str) -> bool:
+    try:
+        row = connection.execute(
+            text(
+                "SELECT 1 "
+                "FROM information_schema.statistics "
+                "WHERE table_schema = DATABASE() "
+                "AND table_name = :table_name "
+                "AND index_name = :index_name "
+                "LIMIT 1"
+            ),
+            {"table_name": table_name, "index_name": index_name},
+        ).first()
+        return row is not None
+    except Exception as exc:
+        logger.warning(
+            "queue index existence check failed for %s.%s: %s",
+            table_name,
+            index_name,
+            exc,
+        )
+        try:
+            indexes = inspect(connection).get_indexes(table_name)
+            return any(str(index.get("name") or "") == index_name for index in indexes)
+        except Exception:
+            return False
+
+
 # ─────────────────────────── schema bootstrap ─────────────────────────────────
 def ensure_queue_schema() -> None:
     """Create the indexing_queue table if it does not exist (idempotent)."""
@@ -99,10 +128,17 @@ def ensure_queue_schema() -> None:
         Base.metadata.create_all(bind=engine, tables=[IndexingJob.__table__])
         # Add index on (status, next_attempt_at) for the claim query
         with engine.begin() as conn:
-            conn.execute(text(
-                "CREATE INDEX IF NOT EXISTS idx_iq_status_next "
-                "ON indexing_queue (status, next_attempt_at)"
-            ))
+            if not _queue_index_exists(
+                conn,
+                table_name=QUEUE_TB,
+                index_name="idx_iq_status_next",
+            ):
+                conn.execute(
+                    text(
+                        "CREATE INDEX idx_iq_status_next "
+                        "ON indexing_queue (status, next_attempt_at)"
+                    )
+                )
     except Exception as exc:
         logger.warning("ensure_queue_schema: %s", exc)
 

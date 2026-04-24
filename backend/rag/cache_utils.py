@@ -1,14 +1,16 @@
 import copy
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict
 from threading import RLock
 
 from . import config
 
-ANSWER_CACHE_VERSION = "v2_cache_fix"
+ANSWER_CACHE_VERSION = "v4_retrieval_quality"
 MIN_ANSWER_CACHE_RETRIEVED_CHUNKS = max(3, int(config.MIN_VECTOR_RESULTS_TO_KEEP))
+_INTERROGATIVE_CACHE_BYPASS_RE = re.compile(r"\b(?:what|how|when)\b", flags=re.IGNORECASE)
 
 
 class TTLAnswerCache:
@@ -75,12 +77,30 @@ def _normalize_question(question: str) -> str:
     return " ".join(str(question or "").split()).strip().lower()
 
 
+def should_bypass_cache_for_question(question: str) -> bool:
+    return bool(_INTERROGATIVE_CACHE_BYPASS_RE.search(_normalize_question(question)))
+
+
 def _normalize_document_ids(document_ids) -> list[str]:
     normalized_ids = []
     seen_ids = set()
 
     for document_id in document_ids or []:
         normalized_id = str(document_id or "").strip()
+        if not normalized_id or normalized_id in seen_ids:
+            continue
+        seen_ids.add(normalized_id)
+        normalized_ids.append(normalized_id)
+
+    return normalized_ids
+
+
+def _normalize_chunk_ids(chunk_ids) -> list[str]:
+    normalized_ids = []
+    seen_ids = set()
+
+    for chunk_id in chunk_ids or []:
+        normalized_id = str(chunk_id or "").strip()
         if not normalized_id or normalized_id in seen_ids:
             continue
         seen_ids.add(normalized_id)
@@ -98,6 +118,7 @@ def build_answer_cache_key(
     document_id: str,
     version,
     document_ids=None,
+    chunk_ids=None,
 ) -> str:
     normalized_question = _normalize_question(question)
     query_hash = hashlib.sha256(normalized_question.encode("utf-8")).hexdigest()
@@ -109,6 +130,7 @@ def build_answer_cache_key(
         "scope": str(scope or "").strip().lower(),
         "document_id": str(document_id or "").strip(),
         "document_ids": _normalize_document_ids(document_ids or []),
+        "chunk_ids": _normalize_chunk_ids(chunk_ids or []),
         "version": str(version or ANSWER_CACHE_VERSION).strip() or ANSWER_CACHE_VERSION,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -121,6 +143,7 @@ def build_answer_cache_payload(
     sources,
     retrieved_chunks: int,
     document_ids,
+    chunk_ids,
     timestamp: float | None = None,
 ) -> dict[str, object]:
     normalized_sources = [
@@ -133,6 +156,7 @@ def build_answer_cache_payload(
         "sources": normalized_sources,
         "retrieved_chunks": max(int(retrieved_chunks or 0), 0),
         "document_ids": _normalize_document_ids(document_ids),
+        "chunk_ids": _normalize_chunk_ids(chunk_ids),
         "timestamp": float(time.time() if timestamp is None else timestamp),
     }
 
@@ -141,6 +165,7 @@ def _cache_invalidation_reason(
     cached_value,
     *,
     current_document_ids=None,
+    current_chunk_ids=None,
     current_retrieved_chunks: int | None = None,
 ) -> str:
     if not isinstance(cached_value, dict):
@@ -168,6 +193,9 @@ def _cache_invalidation_reason(
     cached_document_ids = _normalize_document_ids(cached_value.get("document_ids") or [])
     if not cached_document_ids:
         return "missing_document_ids"
+    cached_chunk_ids = _normalize_chunk_ids(cached_value.get("chunk_ids") or [])
+    if not cached_chunk_ids:
+        return "missing_chunk_ids"
 
     if current_retrieved_chunks is not None and int(current_retrieved_chunks) < MIN_ANSWER_CACHE_RETRIEVED_CHUNKS:
         return "current_retrieval_too_small"
@@ -176,6 +204,10 @@ def _cache_invalidation_reason(
         normalized_current_document_ids = _normalize_document_ids(current_document_ids)
         if cached_document_ids != normalized_current_document_ids:
             return "document_ids_mismatch"
+    if current_chunk_ids is not None:
+        normalized_current_chunk_ids = _normalize_chunk_ids(current_chunk_ids)
+        if cached_chunk_ids != normalized_current_chunk_ids:
+            return "chunk_ids_mismatch"
 
     return ""
 
@@ -184,6 +216,7 @@ def get_cached_answer(
     cache_key: str,
     *,
     current_document_ids=None,
+    current_chunk_ids=None,
     current_retrieved_chunks: int | None = None,
 ) -> tuple[dict[str, object] | None, str]:
     cached_value = ANSWER_CACHE.get(cache_key)
@@ -193,6 +226,7 @@ def get_cached_answer(
     invalidation_reason = _cache_invalidation_reason(
         cached_value,
         current_document_ids=current_document_ids,
+        current_chunk_ids=current_chunk_ids,
         current_retrieved_chunks=current_retrieved_chunks,
     )
     if invalidation_reason:
@@ -211,6 +245,7 @@ def set_cached_answer(cache_key: str, cache_value: dict[str, object]):
         sources=cache_value.get("sources") or [],
         retrieved_chunks=int(cache_value.get("retrieved_chunks") or 0),
         document_ids=cache_value.get("document_ids") or [],
+        chunk_ids=cache_value.get("chunk_ids") or [],
         timestamp=cache_value.get("timestamp"),
     )
     if not normalized_payload["answer"]:

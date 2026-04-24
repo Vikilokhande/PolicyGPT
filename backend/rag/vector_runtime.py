@@ -8,7 +8,10 @@ from pathlib import Path
 from fastapi import HTTPException
 from qdrant_client import QdrantClient
 from qdrant_client.models import VectorParams, Distance
-from langchain_community.embeddings import HuggingFaceEmbeddings
+try:
+    from langchain_huggingface import HuggingFaceEmbeddings
+except ImportError:  # pragma: no cover - safe fallback during dependency rollout
+    from langchain_community.embeddings import HuggingFaceEmbeddings
 
 from backend.services.document_runtime_cache import get_active_document_ids_cache
 

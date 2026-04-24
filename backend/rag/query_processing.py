@@ -3,6 +3,7 @@ from functools import lru_cache
 
 from . import config
 from .normalization import cached_normalize_text, normalize_text
+from .query_normalizer import normalize_query_for_retrieval
 
 _SMALL_TALK_EXACT_MATCHES = {
     "good day",
@@ -50,10 +51,37 @@ def significant_terms(value: str):
     return [term for term in extract_terms(value) if term not in config.QUERY_STOPWORDS]
 
 
+_AGGRESSIVE_LEAVE_EXPANSION_TERMS = {"carry", "forward", "encash", "encashment", "limit", "privilege", "entitlement"}
+_GENERIC_LEAVE_QUERY_TERMS = {"leave", "policy", "employee", "employees", "hr"}
+_LEAVE_EXPANSION_CONFIDENCE_THRESHOLD = 0.75
+
+
+def _allow_aggressive_leave_expansion(query_terms) -> bool:
+    normalized_terms = tuple(str(term or "").strip().lower() for term in (query_terms or ()) if str(term or "").strip())
+    if any(term in _AGGRESSIVE_LEAVE_EXPANSION_TERMS for term in normalized_terms):
+        return True
+
+    confidence = _leave_query_expansion_confidence(normalized_terms)
+    return confidence < _LEAVE_EXPANSION_CONFIDENCE_THRESHOLD
+
+
+def _leave_query_expansion_confidence(query_terms) -> float:
+    focused_terms = [
+        term
+        for term in query_terms
+        if len(term) > 2
+        and term not in config.QUERY_STOPWORDS
+        and term not in config.GENERIC_RELEVANCE_TERMS
+        and term not in _GENERIC_LEAVE_QUERY_TERMS
+    ]
+    return min(1.0, len(focused_terms) / 2.0)
+
+
 def expand_query_terms(query_terms):
     expanded_terms = []
     seen_terms = set()
     required_policy_domains = set()
+    allow_aggressive_leave_expansion = _allow_aggressive_leave_expansion(query_terms)
 
     for term in query_terms:
         if term not in seen_terms:
@@ -62,6 +90,18 @@ def expand_query_terms(query_terms):
 
         expansions = config.QUERY_EXPANSION_MAP.get(term, ())
         for expanded_term in expansions:
+            if (
+                not allow_aggressive_leave_expansion
+                and term == "leave"
+                and expanded_term not in {"hr", "policy", "employee"}
+            ):
+                continue
+            if (
+                not allow_aggressive_leave_expansion
+                and term in {"leave", "vacation", "holiday", "holidays", "maternity", "types"}
+                and expanded_term in _AGGRESSIVE_LEAVE_EXPANSION_TERMS
+            ):
+                continue
             if expanded_term not in seen_terms:
                 expanded_terms.append(expanded_term)
                 seen_terms.add(expanded_term)
@@ -118,8 +158,10 @@ def classify_query_intent(question: str):
 
 @lru_cache(maxsize=256)
 def build_query_profile(question: str):
-    normalized_question = cached_normalize_text(question)
-    original_query_terms = tuple(dict.fromkeys(extract_terms(question)))
+    normalized_query = normalize_query_for_retrieval(question)
+    analysis_question = normalized_query.rewritten_question or str(question or "")
+    normalized_question = cached_normalize_text(analysis_question)
+    original_query_terms = tuple(dict.fromkeys(extract_terms(analysis_question)))
     short_focus_allowlist = {"hr", "it"}
     phrase_query_terms = tuple(
         term
@@ -233,6 +275,9 @@ def build_query_profile(question: str):
         re.search(r"\b(apply|applies|applicability|scope|eligible|eligibility)\b", normalized_question)
         or normalized_question.startswith("who does")
     )
+    asks_reason = bool(
+        re.search(r"\b(why|reason|reasons|importance|important)\b", normalized_question)
+    )
     asks_objective = bool(
         re.search(r"\b(objective|purpose|intent|aim|goal|overview)\b", normalized_question)
     )
@@ -240,6 +285,17 @@ def build_query_profile(question: str):
         "password" in normalized_question
         and re.search(r"\b(strong|characteristics|minimum|length|special|controls?)\b", normalized_question)
     )
+    vector_expansion_terms = [
+        term
+        for term in query_terms
+        if term not in original_query_terms
+    ]
+    if asks_reason:
+        vector_expansion_terms = [
+            term
+            for term in vector_expansion_terms
+            if term in {"security", "leave", "policy", "technology", "it", "hr"}
+        ]
     grounding_query_terms = tuple(
         dict.fromkeys(
             term
@@ -277,16 +333,19 @@ def build_query_profile(question: str):
         "main_keywords": main_keywords,
         "domain_hint": domain_hint,
         "asks_applicability": asks_applicability,
+        "asks_reason": asks_reason,
         "asks_objective": asks_objective,
         "asks_password_guidance": asks_password_guidance,
         "document_priority_terms": document_priority_terms,
         "required_policy_domains": required_policy_domains,
         "prefer_company_policy": bool(required_policy_domains or priority_terms or priority_phrases),
         "asks_numeric_answer": asks_numeric_answer,
+        "rewritten_question": analysis_question,
+        "rewrite_applied": bool(normalized_query.rewrite_applied),
         "vector_query": (
-            question
-            if not query_terms or not any(term not in original_query_terms for term in query_terms)
-            else f"{question}\nRelevant policy terms: {' '.join(term for term in query_terms if term not in original_query_terms)}"
+            analysis_question
+            if not query_terms or not vector_expansion_terms
+            else f"{analysis_question}\nRelevant policy terms: {' '.join(vector_expansion_terms)}"
         ).strip(),
         "is_policy_query": bool(priority_terms or priority_phrases or required_policy_domains),
     }

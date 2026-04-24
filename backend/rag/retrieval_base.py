@@ -1,5 +1,6 @@
 from backend.config import config
 from .filters import tier_matches_chunk
+from .hybrid_retrieval import retrieve_bm25_candidates
 from .logging_utils import log_pipeline_trace
 from .normalization import chunk_id_key, normalize_document_id
 from .query_processing import build_query_profile
@@ -13,7 +14,7 @@ from .ranking import (
     scored_candidate_entries,
     select_ranked_candidates,
 )
-from .scoring import document_group_key, quick_keyword_score
+from .scoring import document_group_key
 from .vector_store import (
     accessible_snapshot_documents,
     get_retrieval_vector_db,
@@ -29,25 +30,31 @@ def lexical_candidates(
     document_id: str = "",
     user_id: str = "",
 ):
-    chunks = accessible_snapshot_documents(tenant_id, scope, document_id, user_id)
     profile = build_query_profile(question)
     requested_document_id = normalize_document_id(document_id)
 
-    if not chunks or not profile["query_terms"]:
+    if not profile["query_terms"]:
+        return []
+
+    lexical_candidates_with_scores = retrieve_bm25_candidates(
+        question,
+        tenant_id,
+        scope,
+        document_id,
+        user_id,
+        limit=max(config.LEXICAL_FALLBACK_LIMIT, config.HYBRID_LEXICAL_LIMIT),
+    )
+    if not lexical_candidates_with_scores:
         return []
 
     grouped_candidates = {}
-    for chunk in chunks:
-        quick_score = quick_keyword_score(profile, chunk)
-        if quick_score <= 0:
-            continue
-
+    for chunk, lexical_score in lexical_candidates_with_scores:
         document_group = document_group_key(chunk)
         deduped_group = grouped_candidates.setdefault(document_group, {})
         chunk_key = chunk_id_key(chunk) or f"missing:{id(chunk)}"
         existing_entry = deduped_group.get(chunk_key)
-        if existing_entry is None or quick_score > existing_entry[1]:
-            deduped_group[chunk_key] = (chunk, quick_score)
+        if existing_entry is None or lexical_score > existing_entry[1]:
+            deduped_group[chunk_key] = (chunk, lexical_score)
 
     if not grouped_candidates:
         return []

@@ -2156,6 +2156,752 @@ button:disabled {
   }
 }
 
+/* Voice Assistant */
+.voicePage {
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.voiceShell {
+  width: min(1120px, 100%);
+  min-height: calc(100vh - 48px);
+  margin: 0 auto;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 18px;
+}
+
+.voiceHero,
+.voiceStatusBar,
+.voiceConversationPanel {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    linear-gradient(180deg, rgba(10, 18, 32, 0.96), rgba(7, 14, 28, 0.92)),
+    linear-gradient(135deg, rgba(79, 140, 255, 0.08), rgba(38, 198, 195, 0.05));
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(18px);
+}
+
+.voiceHero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 26px 28px;
+  overflow: hidden;
+}
+
+.voiceHero::after {
+  content: "";
+  position: absolute;
+  inset: auto -120px -120px auto;
+  width: 280px;
+  height: 280px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(79, 140, 255, 0.18), transparent 68%);
+  pointer-events: none;
+}
+
+.voiceHeroText,
+.voiceHeroActions,
+.voiceDockCaption,
+.voiceMessage {
+  display: flex;
+  flex-direction: column;
+}
+
+.voiceHeroText {
+  position: relative;
+  gap: 12px;
+  max-width: 720px;
+  z-index: 1;
+}
+
+.voiceHeroText h1,
+.voiceEmptyState h2 {
+  margin: 0;
+  letter-spacing: -0.05em;
+}
+
+.voiceHeroText h1 {
+  font-size: clamp(34px, 5vw, 58px);
+}
+
+.voiceHeroText p,
+.voiceEmptyState p,
+.voiceDockCaption span,
+.voiceMessage p,
+.voiceNotice {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+.voiceHeroBadge,
+.voiceConnectionBadge,
+.voiceUtilityPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.voiceHeroActions,
+.voiceUtilityPills {
+  gap: 10px;
+}
+
+.voiceStatusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.voiceConnectionBadgeready {
+  border-color: rgba(16, 185, 129, 0.22);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--color-success-text);
+}
+
+.voiceConnectionBadgeconnecting {
+  border-color: rgba(56, 189, 248, 0.22);
+  background: rgba(56, 189, 248, 0.12);
+  color: #8ddcff;
+}
+
+.voiceConnectionBadgeunavailable {
+  border-color: rgba(239, 68, 68, 0.22);
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--color-error-text);
+}
+
+.voiceUtilityPills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.voiceConversationPanel {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 20px;
+  gap: 16px;
+}
+
+.voiceConversation {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px 8px 4px;
+}
+
+.voiceEmptyState {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 40px 20px;
+}
+
+.voiceEmptyOrb {
+  width: 84px;
+  height: 84px;
+  display: grid;
+  place-items: center;
+  border-radius: 28px;
+  background:
+    radial-gradient(circle at top, rgba(79, 140, 255, 0.26), transparent 60%),
+    rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(79, 140, 255, 0.2);
+  color: #b7d2ff;
+  box-shadow: var(--shadow-glow-blue);
+}
+
+.voiceMessage {
+  max-width: min(760px, 100%);
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: 22px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.voiceMessageUser {
+  align-self: flex-end;
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.18), rgba(38, 198, 195, 0.1));
+  border-color: rgba(79, 140, 255, 0.22);
+}
+
+.voiceMessageAssistant {
+  align-self: flex-start;
+  background:
+    linear-gradient(180deg, rgba(11, 20, 38, 0.95), rgba(8, 16, 30, 0.9)),
+    linear-gradient(135deg, rgba(124, 107, 255, 0.08), rgba(79, 140, 255, 0.04));
+}
+
+.voiceMessageMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.voiceMessageMeta strong,
+.voiceDockCaption strong {
+  font-size: 14px;
+}
+
+.voiceMessageMeta span {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.voiceDock {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 10px 8px 4px;
+}
+
+.voiceNotice {
+  width: 100%;
+  max-width: 720px;
+  padding: 12px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(148, 163, 184, 0.06);
+  text-align: center;
+}
+
+.voiceNoticeError {
+  border-color: rgba(239, 68, 68, 0.18);
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--color-error-text);
+}
+
+.voiceMicButton {
+  width: 88px;
+  height: 88px;
+  border: none;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #4f8cff, #26c6c3);
+  color: #fff;
+  font-size: 34px;
+  box-shadow: 0 24px 44px rgba(79, 140, 255, 0.28);
+}
+
+.voiceMicButton:hover:not(:disabled) {
+  transform: translateY(-3px) scale(1.01);
+}
+
+.voiceMicButtonListening {
+  animation: voicePulse 1.45s ease-in-out infinite;
+}
+
+.voiceSpinner {
+  animation: spin 1s linear infinite;
+}
+
+.voiceDockCaption {
+  gap: 6px;
+  text-align: center;
+}
+
+@keyframes voicePulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgba(79, 140, 255, 0.26),
+      0 24px 44px rgba(79, 140, 255, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 0 0 16px rgba(79, 140, 255, 0.04),
+      0 24px 44px rgba(79, 140, 255, 0.22);
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Voice Experience */
+.voiceExperiencePage {
+  position: relative;
+  min-height: 100vh;
+  padding: 28px;
+  overflow: hidden;
+}
+
+.voiceExperienceBackdrop {
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(circle at 18% 20%, rgba(79, 140, 255, 0.18), transparent 28%),
+    radial-gradient(circle at 82% 16%, rgba(38, 198, 195, 0.14), transparent 24%),
+    radial-gradient(circle at 62% 72%, rgba(124, 107, 255, 0.12), transparent 28%);
+  pointer-events: none;
+}
+
+.voiceBackButton {
+  position: relative;
+  z-index: 2;
+}
+
+.voiceExperienceHero {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 420px);
+  gap: 18px;
+  align-items: start;
+  width: min(1180px, 100%);
+  margin: 40px auto 0;
+}
+
+.voiceExperienceCopy,
+.voiceExperienceCards,
+.voiceExperienceCard,
+.voiceCommandDeck,
+.voiceCommandDeckHeader,
+.voiceSignalCluster,
+.voiceModeRail,
+.voiceTranscriptPanel,
+.voiceTranscriptEmpty,
+.voiceStatusStrip,
+.voiceCapabilityGrid,
+.voiceLauncherFab,
+.voiceLauncherFabLabel {
+  display: flex;
+}
+
+.voiceExperienceCopy {
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 18px;
+}
+
+.voiceExperienceBadge,
+.voiceCommandBadge,
+.voiceSignalPill,
+.voiceCapabilityPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.voiceExperienceCopy h1 {
+  margin: 0;
+  font-size: clamp(40px, 6vw, 72px);
+  line-height: 0.96;
+  letter-spacing: -0.06em;
+  max-width: 11ch;
+}
+
+.voiceExperienceCopy p {
+  margin: 0;
+  max-width: 56ch;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1.72;
+}
+
+.voiceExperienceCards {
+  flex-direction: column;
+  gap: 12px;
+}
+
+.voiceExperienceCard {
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    linear-gradient(180deg, rgba(10, 18, 32, 0.92), rgba(7, 14, 28, 0.88)),
+    linear-gradient(135deg, rgba(79, 140, 255, 0.08), rgba(38, 198, 195, 0.05));
+  box-shadow: var(--shadow-soft);
+}
+
+.voiceExperienceCard strong,
+.voiceTranscriptEmpty h3,
+.voiceBubbleMeta strong,
+.voiceStatusStrip strong,
+.voiceLauncherFabLabel strong,
+.voiceFloatingOrbLabel strong,
+.voiceCommandDeckHeader h2 {
+  margin: 0;
+}
+
+.voiceExperienceCard span,
+.voiceTranscriptEmpty p,
+.voiceStatusStrip span,
+.voiceLauncherFabLabel span,
+.voiceFloatingOrbLabel span,
+.voiceBubbleMeta span,
+.voiceCommandDeckHeader p {
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.voiceCommandDeck {
+  position: fixed;
+  right: 28px;
+  bottom: 136px;
+  z-index: 9998;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(72vh, 680px);
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    linear-gradient(180deg, rgba(8, 16, 30, 0.98), rgba(7, 14, 28, 0.94)),
+    linear-gradient(135deg, rgba(79, 140, 255, 0.08), rgba(124, 107, 255, 0.05));
+  box-shadow: 0 32px 80px rgba(2, 8, 20, 0.44);
+  backdrop-filter: blur(24px);
+  overflow: hidden;
+}
+
+.voiceCommandDeckGlow {
+  position: absolute;
+  inset: -20% -10% auto auto;
+  width: 280px;
+  height: 280px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(79, 140, 255, 0.18), transparent 72%);
+  pointer-events: none;
+}
+
+.voiceCommandDeckHeader {
+  position: relative;
+  z-index: 1;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.voiceCommandDeckHeader > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voiceCommandDeckHeader h2 {
+  font-size: 28px;
+  letter-spacing: -0.05em;
+}
+
+.voiceSignalCluster {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.voiceSignalPillLive {
+  border-color: rgba(16, 185, 129, 0.24);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--color-success-text);
+}
+
+.voiceSignalPillIdle {
+  border-color: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+}
+
+.voiceModeRail {
+  position: relative;
+  z-index: 1;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.voiceModeChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.06);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.voiceModeChipActive {
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(38, 198, 195, 0.14));
+  border-color: rgba(79, 140, 255, 0.3);
+  color: var(--text);
+  box-shadow: var(--shadow-glow-blue);
+}
+
+.voiceTranscriptPanel {
+  position: relative;
+  z-index: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.voiceTranscriptHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.voiceTranscriptScroller {
+  min-height: 280px;
+  max-height: min(44vh, 420px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 6px;
+}
+
+.voiceTranscriptEmpty {
+  min-height: 280px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  border-radius: 20px;
+  border: 1px dashed rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.voiceTranscriptEmptyIcon {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  background: rgba(79, 140, 255, 0.12);
+  color: #b7d2ff;
+  box-shadow: var(--shadow-glow-blue);
+}
+
+.voiceBubble,
+.voiceInterimBubble {
+  border-radius: 20px;
+  padding: 14px 16px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.voiceBubble {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.voiceBubbleUser {
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.18), rgba(38, 198, 195, 0.1));
+  border-color: rgba(79, 140, 255, 0.24);
+}
+
+.voiceBubbleAssistant {
+  background:
+    linear-gradient(180deg, rgba(11, 20, 38, 0.96), rgba(8, 16, 30, 0.9)),
+    linear-gradient(135deg, rgba(124, 107, 255, 0.08), rgba(79, 140, 255, 0.04));
+}
+
+.voiceBubbleMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.voiceBubbleMeta span {
+  font-size: 12px;
+  text-transform: capitalize;
+}
+
+.voiceBubble p {
+  margin: 0;
+  line-height: 1.65;
+}
+
+.voiceInterimBubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.2);
+  color: #8ddcff;
+}
+
+.voiceStatusStrip {
+  position: relative;
+  z-index: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 20px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.voiceStatusStrip > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.voiceCapabilityGrid {
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.voiceCapabilityPillMuted {
+  opacity: 0.7;
+}
+
+.voiceFloatingOrb {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px 12px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(79, 140, 255, 0.24);
+  background:
+    linear-gradient(180deg, rgba(10, 18, 32, 0.98), rgba(7, 14, 28, 0.94)),
+    linear-gradient(135deg, rgba(79, 140, 255, 0.14), rgba(38, 198, 195, 0.08));
+  box-shadow: 0 24px 60px rgba(4, 10, 20, 0.38);
+}
+
+.voiceFloatingOrbCore {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #4f8cff, #26c6c3);
+  color: #fff;
+  box-shadow: 0 18px 38px rgba(79, 140, 255, 0.28);
+}
+
+.voiceFloatingOrbLabel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+
+.voiceFloatingOrbActive {
+  border-color: rgba(16, 185, 129, 0.24);
+}
+
+.voiceFloatingOrbListening .voiceFloatingOrbCore {
+  animation: voiceOrbPulse 1.3s ease-in-out infinite;
+}
+
+.voiceFloatingOrbProcessing .voiceFloatingOrbCore {
+  box-shadow: 0 18px 38px rgba(124, 107, 255, 0.28);
+}
+
+.voiceOrbSpinner {
+  animation: spin 1s linear infinite;
+}
+
+.voiceLauncherFab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 28;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px 12px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(79, 140, 255, 0.22);
+  background:
+    linear-gradient(180deg, rgba(10, 18, 32, 0.96), rgba(7, 14, 28, 0.92)),
+    linear-gradient(135deg, rgba(79, 140, 255, 0.12), rgba(38, 198, 195, 0.08));
+  box-shadow: 0 20px 48px rgba(4, 10, 20, 0.32);
+  color: var(--text);
+}
+
+.voiceLauncherFabIcon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #4f8cff, #26c6c3);
+  color: #fff;
+  box-shadow: 0 14px 32px rgba(79, 140, 255, 0.24);
+}
+
+.voiceLauncherFabLabel {
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+
+@keyframes voiceOrbPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgba(79, 140, 255, 0.26),
+      0 18px 38px rgba(79, 140, 255, 0.28);
+  }
+  50% {
+    box-shadow:
+      0 0 0 16px rgba(79, 140, 255, 0.05),
+      0 18px 38px rgba(79, 140, 255, 0.24);
+  }
+}
+
 @media (max-width: 1280px) {
   .homeFeatureGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3999,7 +4745,7 @@ body {
   position: fixed;
   bottom: 20px;
   right: 20px;
-  z-index: 70;
+  z-index: 10000;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4050,6 +4796,97 @@ body {
 }
 
 @media (max-width: 768px) {
+  .voiceExperiencePage {
+    padding: 16px;
+  }
+
+  .voiceExperienceHero {
+    grid-template-columns: 1fr;
+    margin-top: 24px;
+  }
+
+  .voiceExperienceCopy h1 {
+    max-width: none;
+    font-size: clamp(34px, 11vw, 52px);
+  }
+
+  .voiceCommandDeck {
+    right: 16px;
+    left: 16px;
+    bottom: 112px;
+    width: auto;
+    max-height: calc(100vh - 210px);
+    padding: 16px;
+    border-radius: 24px;
+  }
+
+  .voiceCommandDeckHeader,
+  .voiceStatusStrip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .voiceSignalCluster,
+  .voiceCapabilityGrid {
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+
+  .voiceTranscriptScroller {
+    max-height: calc(100vh - 470px);
+  }
+
+  .voiceFloatingOrb,
+  .voiceLauncherFab {
+    right: 16px;
+    left: 16px;
+    bottom: 16px;
+    justify-content: flex-start;
+  }
+
+  .voiceFloatingOrbLabel,
+  .voiceLauncherFabLabel {
+    flex: 1;
+  }
+
+  .voicePage {
+    padding: 14px;
+  }
+
+  .voiceShell {
+    min-height: calc(100vh - 28px);
+  }
+
+  .voiceHero,
+  .voiceStatusBar,
+  .voiceConversationPanel {
+    border-radius: 20px;
+  }
+
+  .voiceHero,
+  .voiceStatusBar {
+    padding: 18px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .voiceHeroActions,
+  .voiceUtilityPills {
+    width: 100%;
+  }
+
+  .voiceHeroActions .ghostButton,
+  .voiceUtilityPill,
+  .voiceConnectionBadge,
+  .voiceNotice {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .voiceMessage {
+    max-width: 100%;
+  }
+
   .portalSectionStack {
     padding: 14px;
   }

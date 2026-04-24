@@ -99,7 +99,7 @@ def matches_required_policy_context(question: str, candidates) -> bool:
     profile = build_query_profile(question)
     if not profile["required_policy_domains"]:
         return True
-    entries = scored_candidate_entries(question, candidates)
+    entries = scored_candidate_entries(question, candidates, apply_rerank=False)
     return any(entry.get("matched_policy_domains") for entry in entries)
 
 
@@ -108,7 +108,7 @@ def has_sufficient_topic_match(question: str, candidates, *, minimum_similarity:
         return False
 
     profile = build_query_profile(question)
-    entries = scored_candidate_entries(question, candidates)
+    entries = scored_candidate_entries(question, candidates, apply_rerank=False)
     if not entries:
         return False
     if best_entry_similarity(entries) >= minimum_similarity:

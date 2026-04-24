@@ -1,5 +1,6 @@
 import logging
 import re
+from hashlib import sha1
 from functools import lru_cache
 from pathlib import Path
 
@@ -97,6 +98,47 @@ def cached_normalize_text(value: str) -> str:
     return normalize_text(value)
 
 
+def stable_text_hash(value: str) -> str:
+    normalized_value = cached_normalize_text(value or "")
+    if not normalized_value:
+        return ""
+    return sha1(normalized_value.encode("utf-8")).hexdigest()
+
+
+def document_text(document) -> str:
+    return " ".join(str(getattr(document, "page_content", "") or "").split()).strip()
+
+
+def document_text_hash(document) -> str:
+    return stable_text_hash(document_text(document))
+
+
+def document_page_key(document) -> tuple[str, object]:
+    metadata = getattr(document, "metadata", {}) or {}
+    return (
+        normalize_document_id(metadata.get("document_id")),
+        metadata.get("page"),
+    )
+
+
+def document_section_key(document) -> tuple[str, object, str]:
+    metadata = getattr(document, "metadata", {}) or {}
+    section_label = (
+        metadata.get("section_title")
+        or metadata.get("section")
+        or metadata.get("heading")
+        or metadata.get("section_id")
+        or metadata.get("chunk_id")
+        or ""
+    )
+    normalized_section = cached_normalize_text(str(section_label or ""))
+    return (
+        normalize_document_id(metadata.get("document_id")),
+        metadata.get("page"),
+        normalized_section,
+    )
+
+
 def chunk_id_key(document) -> str:
     metadata = getattr(document, "metadata", {}) or {}
     chunk_id = metadata.get("chunk_id") or metadata.get("id")
@@ -106,7 +148,7 @@ def chunk_id_key(document) -> str:
 
     doc_id = metadata.get("document_id", "")
     page = metadata.get("page", "")
-    content_hash = hash((document.page_content or "")[:200])
+    content_hash = document_text_hash(document)[:16]
 
     return f"{doc_id}:{page}:{content_hash}"
 
@@ -121,7 +163,7 @@ def infer_access_from_source(source: str) -> str:
 
 def candidate_key(document):
     page_number = document.metadata.get("page")
-    content_key = cached_normalize_text(document.page_content or "")[:240]
+    content_key = document_text_hash(document)[:24]
 
     return (
         normalize_document_id(document.metadata.get("document_id")),

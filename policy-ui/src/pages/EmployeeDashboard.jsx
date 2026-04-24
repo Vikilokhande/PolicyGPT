@@ -5,6 +5,7 @@ import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
 import Modal from "../ui/Modal";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
+import VoiceAssistantLauncher from "../voice/VoiceAssistantLauncher";
 import { createHrRequest, getRequestsForUser } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
@@ -212,6 +213,7 @@ export default function EmployeeDashboard() {
       </Modal>
 
       <ToastViewport toasts={assistant.toasts} />
+      <VoiceAssistantLauncher onClick={() => navigate("/voice")} />
     </>
   );
 }

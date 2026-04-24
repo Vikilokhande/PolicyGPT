@@ -410,7 +410,14 @@ def vector_candidates(question: str, tenant_id: str, scope: str, document_id: st
             raw_count=raw_count,
             reason="ranking_removed_all_candidates",
         )
-        ranked_candidates = dedupe_vector_candidates(filtered_candidates or raw_candidates)
+        try:
+            lexical_fallback = lexical_candidates(question, tenant_id, scope, normalized_document_id, user_id)
+            if lexical_fallback:
+                ranked_candidates = [(doc, None) for doc in lexical_fallback[:config.TOP_K_RESULTS]]
+            else:
+                ranked_candidates = []
+        except Exception:
+            ranked_candidates = []
 
     log_pipeline_trace(
         stage="ranking",

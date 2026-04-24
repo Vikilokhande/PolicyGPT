@@ -1,6 +1,10 @@
-from backend.core import document_details_with_options, response_headers, retrieve_documents, sources_payload
+import logging
+import re
+
+from backend.core import document_details_with_options, log_event, response_headers, retrieve_documents, sources_payload
 from backend.models import User
 from backend.rag import config as rag_config
+from backend.rag.cache_utils import should_bypass_cache_for_question
 from backend.rag.context_compression import compress_context_for_question, estimate_tokens
 from backend.rag.query_normalizer import normalize_query_for_retrieval
 from backend.rag.question_utils import split_questions
@@ -11,6 +15,8 @@ from .common import log_source_resolve_time
 from .query_answers import format_answer_source_lines
 from .query_support import context_has_meaningful_text, format_context_for_llm, normalize_context_text, selected_context_payload
 
+logger = logging.getLogger(__name__)
+
 QUERY_EXECUTION_CACHE = TTLRuntimeCache(
     ttl_seconds=rag_config.QUERY_RESULT_CACHE_TTL_SECONDS,
     max_items=rag_config.QUERY_RESULT_CACHE_MAX_ITEMS,
@@ -19,6 +25,13 @@ POLL_RESPONSE_CACHE = TTLRuntimeCache(
     ttl_seconds=rag_config.POLL_RESPONSE_CACHE_TTL_SECONDS,
     max_items=rag_config.QUERY_RESULT_CACHE_MAX_ITEMS,
 )
+
+
+def _safe_log_event(event_name: str, **payload):
+    try:
+        log_event(event_name, **payload)
+    except Exception as exc:
+        logger.warning("log_event failed for %s: %s", event_name, exc)
 
 
 def query_execution_cache_key(*, user_id: int, user_role: str, question: str, scope: str, document_id: str) -> str:
@@ -67,6 +80,128 @@ def document_source_signature(documents) -> list[dict[str, object]]:
     ]
 
 
+def _question_context_chunk_signatures(context_text: str) -> set[tuple[str, str]]:
+    normalized_context = str(context_text or "").strip()
+    if not normalized_context:
+        return set()
+
+    signatures = set()
+    for match in re.finditer(
+        r"Document ID:\s*(?P<document_id>[^\n]+)\n(?:Chunk ID:\s*(?P<chunk_id>[^\n]+)\n)?Content:",
+        normalized_context,
+        flags=re.IGNORECASE,
+    ):
+        document_id = str(match.group("document_id") or "").strip()
+        raw_chunk_ids = str(match.group("chunk_id") or "").strip()
+        resolved_chunk_ids = [chunk_id.strip() for chunk_id in raw_chunk_ids.split(",") if chunk_id.strip()] or [""]
+        if document_id:
+            for chunk_id in resolved_chunk_ids:
+                signatures.add((document_id, chunk_id))
+    return signatures
+
+
+def _question_documents_from_context(context_text: str, documents) -> list:
+    signatures = _question_context_chunk_signatures(context_text)
+    if not signatures:
+        return []
+
+    selected_documents = []
+    seen_chunks = set()
+    for document in documents or []:
+        metadata = getattr(document, "metadata", {}) or {}
+        signature = (
+            str(metadata.get("document_id") or "").strip(),
+            str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip(),
+        )
+        if signature not in signatures:
+            continue
+        chunk_key = _scope_chunk_key(document)
+        if chunk_key in seen_chunks:
+            continue
+        seen_chunks.add(chunk_key)
+        selected_documents.append(document)
+    return selected_documents
+
+
+def _scope_visibility(metadata: dict) -> str:
+    visibility = str(metadata.get("visibility") or "").strip().lower()
+    if visibility in {"company", "private"}:
+        return visibility
+
+    document_type = str(metadata.get("document_type") or metadata.get("document_scope") or metadata.get("scope") or "").strip().lower()
+    if document_type == "policy":
+        return "company"
+    if document_type == "user_upload":
+        return "private"
+    return ""
+
+
+def _scope_owner_id(metadata: dict) -> str:
+    return str(metadata.get("uploaded_by") or metadata.get("user_id") or "").strip()
+
+
+def _scope_chunk_key(document) -> tuple[str, str, str]:
+    metadata = getattr(document, "metadata", {}) or {}
+    return (
+        str(metadata.get("document_id") or "").strip(),
+        str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip(),
+        " ".join(str(getattr(document, "page_content", "") or "").split()).strip()[:160],
+    )
+
+
+def _merge_unique_documents(*document_groups) -> list:
+    merged_documents = []
+    seen_chunks = set()
+
+    for documents in document_groups:
+        for document in documents or []:
+            chunk_key = _scope_chunk_key(document)
+            if chunk_key in seen_chunks:
+                continue
+            seen_chunks.add(chunk_key)
+            merged_documents.append(document)
+
+    return merged_documents
+
+
+def enforce_scope_before_generation(documents, *, scope: str, document_id: str, user_id: str) -> list:
+    normalized_scope = str(scope or "").strip().lower()
+    normalized_document_id = str(document_id or "").strip()
+    normalized_user_id = str(user_id or "").strip()
+    filtered_documents = []
+    seen_chunks = set()
+
+    for document in documents or []:
+        metadata = getattr(document, "metadata", {}) or {}
+        chunk_document_id = str(metadata.get("document_id") or "").strip()
+        visibility = _scope_visibility(metadata)
+        owner_id = _scope_owner_id(metadata)
+
+        if normalized_scope == "my-document":
+            allowed = bool(normalized_document_id and chunk_document_id == normalized_document_id)
+        elif normalized_scope == "personal":
+            allowed = bool(normalized_user_id and visibility == "private" and owner_id == normalized_user_id)
+        elif normalized_scope == "company":
+            allowed = visibility == "company"
+        elif normalized_scope == "hybrid":
+            allowed = visibility == "company" or bool(
+                normalized_user_id and visibility == "private" and owner_id == normalized_user_id
+            )
+        else:
+            allowed = True
+
+        if not allowed:
+            continue
+
+        chunk_key = _scope_chunk_key(document)
+        if chunk_key in seen_chunks:
+            continue
+        seen_chunks.add(chunk_key)
+        filtered_documents.append(document)
+
+    return filtered_documents
+
+
 def query_execution_cache_invalidation_reason(question: str, payload, *, current_source_signature: list[dict[str, object]] | None = None) -> str:
     docs = list(payload.get("docs") or [])
     if not docs:
@@ -91,43 +226,81 @@ def invalidate_response_caches():
     POLL_RESPONSE_CACHE.clear()
 
 
-def prepare_question_payloads(question_text: str, docs):
+def prepare_question_payloads(question_text: str, docs, *, question_docs_map: dict[str, list] | None = None):
     questions = split_questions(question_text) or [question_text.strip()]
-    retrieval_query = normalize_query_for_retrieval(question_text).retrieval_text or question_text
-    compression_future = rag_config.PREPROCESSING_EXECUTOR.submit(compress_context_for_question, retrieval_query, docs)
-    source_future = rag_config.PREPROCESSING_EXECUTOR.submit(resolve_question_sources, retrieval_query, docs)
-    compression = compression_future.result()
-    source_resolution = source_future.result()
-    shared_context = compression.get("context") or ""
-    shared_preview = compression.get("preview") or ""
-    shared_tokens = int(compression.get("estimated_tokens") or 0)
-    shared_source_lines = list(source_resolution.get("lines") or [])
+    prepared_payloads = []
+    total_context_tokens = 0
+    total_source_elapsed_ms = 0.0
+    pending_payloads = []
 
-    if docs and not context_has_meaningful_text(shared_context):
-        shared_context = format_context_for_llm(docs)
-        shared_preview = normalize_context_text(shared_context, limit=rag_config.CONTEXT_PREVIEW_CHARS)
-        shared_tokens = estimate_tokens(shared_context)
-        if not shared_source_lines:
-            shared_source_lines = format_answer_source_lines(docs, "").splitlines()
+    for item in questions:
+        scoped_docs = list((question_docs_map or {}).get(item) or docs or [])
+        retrieval_query = normalize_query_for_retrieval(item).retrieval_text or item
+        pending_payloads.append(
+            (
+                item,
+                retrieval_query,
+                scoped_docs,
+                rag_config.PREPROCESSING_EXECUTOR.submit(compress_context_for_question, retrieval_query, scoped_docs),
+                rag_config.PREPROCESSING_EXECUTOR.submit(resolve_question_sources, retrieval_query, scoped_docs),
+            )
+        )
 
-    prepared_payloads = [
-        {
-            "question": item,
-            "context": shared_context,
-            "preview": shared_preview,
-            "estimated_tokens": shared_tokens,
-            "source_lines": shared_source_lines,
-        }
-        for item in questions
-    ]
-    return prepared_payloads, shared_tokens, round(float(source_resolution.get("elapsed_ms") or 0.0), 2)
+    for item, retrieval_query, scoped_docs, compression_future, source_future in pending_payloads:
+        compression = compression_future.result()
+        source_resolution = source_future.result()
+        context_text = compression.get("context") or ""
+        preview_text = compression.get("preview") or ""
+        estimated_tokens = int(compression.get("estimated_tokens") or 0)
+        source_lines = list(source_resolution.get("lines") or [])
+
+        if scoped_docs and not context_has_meaningful_text(context_text):
+            context_text = format_context_for_llm(scoped_docs)
+            preview_text = normalize_context_text(context_text, limit=rag_config.CONTEXT_PREVIEW_CHARS)
+            estimated_tokens = estimate_tokens(context_text)
+            if not source_lines:
+                source_lines = format_answer_source_lines(scoped_docs, "").splitlines()
+        question_docs = _question_documents_from_context(context_text, scoped_docs) or list(scoped_docs or [])
+        if question_docs:
+            question_source_resolution = resolve_question_sources(retrieval_query, question_docs)
+            resolved_question_lines = list(question_source_resolution.get("lines") or [])
+            if resolved_question_lines:
+                source_lines = resolved_question_lines
+            total_source_elapsed_ms += float(question_source_resolution.get("elapsed_ms") or 0.0)
+        else:
+            total_source_elapsed_ms += float(source_resolution.get("elapsed_ms") or 0.0)
+
+        prepared_payloads.append(
+            {
+                "question": item,
+                "context": context_text,
+                "preview": preview_text,
+                "estimated_tokens": estimated_tokens,
+                "source_lines": source_lines,
+                "docs": question_docs,
+                "document_ids": [
+                    str((getattr(document, "metadata", {}) or {}).get("document_id") or "").strip()
+                    for document in question_docs
+                ],
+                "chunk_ids": [
+                    str((getattr(document, "metadata", {}) or {}).get("chunk_id") or (getattr(document, "metadata", {}) or {}).get("section_id") or "").strip()
+                    for document in question_docs
+                ],
+            }
+        )
+        total_context_tokens += estimated_tokens
+
+    return prepared_payloads, total_context_tokens, round(total_source_elapsed_ms, 2)
 
 
 def build_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str):
     import time
 
-    from backend.core import log_event
-    log_event("PIPELINE_CHECKPOINT", step="before_retrieval", question=question[:200])
+    _safe_log_event(
+        "PIPELINE_CHECKPOINT",
+        step="before_retrieval",
+        question=question[:200],
+    )
     retrieval_started = time.perf_counter()
     docs, retrieval_diagnostics = retrieve_documents(
         question,
@@ -138,7 +311,71 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
         tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
         include_diagnostics=True,
     )
-    log_event(
+    scoped_docs = enforce_scope_before_generation(
+        docs,
+        scope=scope,
+        document_id=document_id,
+        user_id=str(current_user.id),
+    )
+    if len(scoped_docs) != len(docs or []):
+        _safe_log_event(
+            "scope_validation_filtered_chunks",
+            question=question[:200],
+            scope=scope,
+            document_id=document_id,
+            user_id=str(current_user.id),
+            before=len(docs or []),
+            after=len(scoped_docs),
+        )
+    docs = scoped_docs
+    questions = split_questions(question) or [question.strip()]
+    question_docs_map: dict[str, list] = {}
+    if len(questions) > 1:
+        per_question_documents = []
+        per_question_diagnostics = []
+        for item in questions:
+            item_docs, item_diagnostics = retrieve_documents(
+                item,
+                user_role,
+                scope=scope,
+                document_id=document_id,
+                user_id=str(current_user.id),
+                tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
+                include_diagnostics=True,
+            )
+            item_docs = enforce_scope_before_generation(
+                item_docs,
+                scope=scope,
+                document_id=document_id,
+                user_id=str(current_user.id),
+            )
+            question_docs_map[item] = list(item_docs or [])
+            per_question_documents.append(item_docs)
+            per_question_diagnostics.append(
+                {
+                    "question": item[:200],
+                    "retrieved_chunks": len(item_docs or []),
+                    "vector_search_called": bool((item_diagnostics or {}).get("vector_search_called")),
+                }
+            )
+
+        merged_question_docs = _merge_unique_documents(*per_question_documents)
+        if merged_question_docs:
+            docs = merged_question_docs
+        retrieval_diagnostics = dict(retrieval_diagnostics or {})
+        retrieval_diagnostics["per_question_retrieval"] = per_question_diagnostics
+    _safe_log_event(
+        "final_doc_ids_used",
+        question=question[:200],
+        scope=scope,
+        document_id=document_id,
+        user_id=str(current_user.id),
+        document_ids=[
+            str((getattr(document, "metadata", {}) or {}).get("document_id") or "").strip()
+            for document in docs
+        ],
+    )
+    _safe_log_event(
         "PIPELINE_CHECKPOINT",
         step="after_retrieval",
         question=question[:200],
@@ -156,7 +393,7 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
     details = document_details_with_options(primary_doc, db=None, with_highlight=False)
     sources = sources_payload(docs, db=None)
     if not docs:
-        log_event(
+        _safe_log_event(
             "PIPELINE_CHECKPOINT",
             step="return_retrieval_empty",
             question=question[:200],
@@ -166,7 +403,11 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
 
     preprocessing_started = time.perf_counter()
     if docs:
-        question_payloads, total_context_tokens, total_source_elapsed_ms = prepare_question_payloads(question, docs)
+        question_payloads, total_context_tokens, total_source_elapsed_ms = prepare_question_payloads(
+            question,
+            docs,
+            question_docs_map=question_docs_map,
+        )
         selected_context = selected_context_payload(docs)
         context_build_elapsed_ms = round((time.perf_counter() - preprocessing_started) * 1000, 2)
         has_meaningful_context = any(context_has_meaningful_text(payload.get("context") or "") for payload in question_payloads)
@@ -240,6 +481,24 @@ def empty_query_execution_payload() -> dict[str, object]:
 
 
 def get_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str):
+    if should_bypass_cache_for_question(question):
+        _safe_log_event(
+            "query_execution_cache_bypassed",
+            user_id=current_user.id,
+            role=user_role,
+            scope=scope,
+            document_id=document_id,
+            reason="interrogative_question",
+            question=question[:200],
+        )
+        return build_query_execution_payload(
+            question=question,
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+        )
+
     cache_key = query_execution_cache_key(
         user_id=current_user.id,
         user_role=user_role,
@@ -288,9 +547,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
         vector_search_called = bool((cached_payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
         if not retrieval_called or not vector_search_called:
             invalidation_reason = invalidation_reason or "retrieval_not_executed"
-            from backend.core import log_event
-
-            log_event(
+            _safe_log_event(
                 "CRITICAL_FAILURE",
                 reason="retrieval_not_executed",
                 retrieval_called=retrieval_called,
@@ -319,9 +576,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
     retrieval_called = bool(payload.get("retrieval_called"))
     vector_search_called = bool((payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
     if not retrieval_called:
-        from backend.core import log_event
-
-        log_event(
+        _safe_log_event(
             "CRITICAL_FAILURE",
             reason="retrieval_not_executed",
             retrieval_called=retrieval_called,
@@ -333,9 +588,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
         )
         raise RuntimeError("CRITICAL: Retrieval never executed")
     if not vector_search_called:
-        from backend.core import log_event
-
-        log_event(
+        _safe_log_event(
             "CRITICAL_FAILURE",
             reason="vector_search_not_executed",
             retrieval_called=retrieval_called,
@@ -350,6 +603,9 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
 
 
 def get_cached_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str):
+    if should_bypass_cache_for_question(question):
+        return None
+
     cache_key = query_execution_cache_key(
         user_id=current_user.id,
         user_role=user_role,

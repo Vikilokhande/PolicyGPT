@@ -29,29 +29,47 @@ def _group_sources(documents):
     return [grouped[key] for key in ordered_keys]
 
 
-def resolve_question_sources(question: str, documents, *, max_sources: int = 4) -> dict[str, object]:
+def _safe_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _document_group_rank(document, profile) -> tuple[float, float]:
+    metadata = getattr(document, "metadata", {}) or {}
+    rerank_score = metadata.get("final_score", metadata.get("selection_score", metadata.get("rerank_score", metadata.get("cross_encoder_score"))))
+    score = metadata.get("score", metadata.get("final_score", metadata.get("combined_relevance", metadata.get("cross_encoder_score", 0.0))))
+    lexical_score = keyword_overlap_score(profile, document)
+    return (
+        _safe_float(rerank_score) if rerank_score is not None else -1.0,
+        max(_safe_float(score), float(lexical_score)),
+    )
+
+
+def resolve_question_sources(question: str, documents, *, max_sources: int = 1) -> dict[str, object]:
     started = time.perf_counter()
     profile = build_query_profile(question)
     ranked_groups = []
 
     for index, group in enumerate(_group_sources(documents), start=1):
+        rerank_score = -1.0
         score = 0.0
         for document in group["documents"]:
-            score = max(
-                score,
-                keyword_overlap_score(profile, document),
-            )
+            document_rerank_score, document_score = _document_group_rank(document, profile)
+            rerank_score = max(rerank_score, document_rerank_score)
+            score = max(score, document_score)
 
         normalized_name = normalized_source_name(group["documents"][0]) if group["documents"] else ""
         if normalized_name and any(term in normalized_name for term in profile.get("ranked_terms", ())):
             score += 0.25
 
-        ranked_groups.append((score, index, group))
+        ranked_groups.append((rerank_score, score, index, group))
 
-    ranked_groups.sort(key=lambda item: (-item[0], item[1]))
+    ranked_groups.sort(key=lambda item: (-item[0], -item[1], item[2]))
     lines = [
         f"{group['source_name']} - Page {group['page_label']}"
-        for _score, _index, group in ranked_groups[:max_sources]
+        for _rerank_score, _score, _index, group in ranked_groups[:max_sources]
     ]
     log_pipeline_trace(
         stage="source_resolve",

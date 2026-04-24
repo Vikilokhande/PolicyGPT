@@ -6,8 +6,12 @@ from threading import RLock
 RAG_LOG_PATH = Path("rag.log")
 VECTOR_DB_DIR = "vector_db"
 VECTOR_COLLECTION_NAME = os.getenv("QDRANT_COLLECTION_NAME", "documents")
-TOP_K_CANDIDATES = 20   # fetch enough candidates to survive domain/dedup/relevance filter chain
-TOP_K_RESULTS = 5
+TOP_K_CANDIDATES = max(int(os.getenv("TOP_K_CANDIDATES", "10")), 3)
+TOP_K_RESULTS = max(int(os.getenv("TOP_K_RESULTS", "5")), 3)
+RETRIEVAL_FALLBACK_TOP_K = max(
+    int(os.getenv("RETRIEVAL_FALLBACK_TOP_K", str(max(TOP_K_CANDIDATES * 2, 20)))),
+    TOP_K_CANDIDATES,
+)
 RAW_VECTOR_LOG_LIMIT = 10
 VECTOR_SNAPSHOT_PAGE_SIZE = max(int(os.getenv("VECTOR_SNAPSHOT_PAGE_SIZE", "1000")), 100)
 MIN_VECTOR_RESULTS_TO_KEEP = max(int(os.getenv("MIN_VECTOR_RESULTS_TO_KEEP", "3")), 1)
@@ -38,9 +42,24 @@ DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD = min(
 LEXICAL_SIMILARITY_DIVISOR = max(float(os.getenv("LEXICAL_SIMILARITY_DIVISOR", "200")), 1.0)
 LEXICAL_TOP_DOCUMENTS = 8
 LEXICAL_TOP_CHUNKS_PER_DOCUMENT = 12
+HYBRID_LEXICAL_LIMIT = max(int(os.getenv("HYBRID_LEXICAL_LIMIT", str(RETRIEVAL_FALLBACK_TOP_K))), TOP_K_CANDIDATES)
+HYBRID_MIN_STRONG_RESULTS = max(int(os.getenv("HYBRID_MIN_STRONG_RESULTS", str(MIN_VECTOR_RESULTS_TO_KEEP))), 1)
+HYBRID_BM25_K1 = max(float(os.getenv("HYBRID_BM25_K1", "1.5")), 0.1)
+HYBRID_BM25_B = min(max(float(os.getenv("HYBRID_BM25_B", "0.75")), 0.0), 1.0)
+HYBRID_VECTOR_WEIGHT = min(max(float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.48")), 0.0), 1.0)
+HYBRID_BM25_WEIGHT = min(max(float(os.getenv("HYBRID_BM25_WEIGHT", "0.26")), 0.0), 1.0)
+HYBRID_RRF_WEIGHT = min(max(float(os.getenv("HYBRID_RRF_WEIGHT", "0.14")), 0.0), 1.0)
+HYBRID_EXACT_MATCH_WEIGHT = min(max(float(os.getenv("HYBRID_EXACT_MATCH_WEIGHT", "0.07")), 0.0), 1.0)
+HYBRID_POLICY_BOOST_WEIGHT = min(max(float(os.getenv("HYBRID_POLICY_BOOST_WEIGHT", "0.03")), 0.0), 1.0)
+HYBRID_COMPLETENESS_WEIGHT = min(max(float(os.getenv("HYBRID_COMPLETENESS_WEIGHT", "0.02")), 0.0), 1.0)
+DOCUMENT_REPEAT_PENALTY = min(max(float(os.getenv("DOCUMENT_REPEAT_PENALTY", "0.05")), 0.0), 0.2)
+CONTEXT_SENTENCE_DEDUPE_THRESHOLD = min(
+    max(float(os.getenv("CONTEXT_SENTENCE_DEDUPE_THRESHOLD", "0.92")), 0.75),
+    0.999,
+)
 VECTOR_DB_LOCK = RLock()
 VECTOR_CACHE_VERSION = 0
-RETRIEVAL_PIPELINE_CACHE_VERSION = 5  # bumped after leave-policy scoring fixes (2026-04-15)
+RETRIEVAL_PIPELINE_CACHE_VERSION = 10  # bumped after hybrid retrieval, retry expansion, reranking, and context-merging updates (2026-04-24)
 VECTOR_SYNC_VALIDATED = False
 VECTOR_FILTERS_BROKEN = False
 MANAGEMENT_ROLE_ALIASES = {"management", "admin", "hr"}
@@ -79,13 +98,19 @@ POLICY_PRIORITY_PHRASES = (
     "leave encashment",
     "leave travel allowance",
     "leave travel concession",
+    "leave without pay",
     "loss of pay",
     "maternity leave",
     "maximum leave",
+    "prior approval",
+    "prior consent",
     "privilege leave",
     "purpose of",
     "travel allowance",
     "travel reimbursement",
+    "unused casual",
+    "unused sick",
+    "unused leave",
 )
 DOCUMENT_PRIORITY_HINTS = {
     "leave": ("leave policy", "leave_policy", "leave and holiday policy", "holiday policy"),
@@ -121,8 +146,15 @@ REDUCED_SECTION_TERMS = (
 QUERY_EXPANSION_MAP = {
     "it": ("technology", "security", "policy", "access"),
     "leave": ("hr", "policy", "employee", "vacation", "maternity", "entitlement", "privilege", "carry", "forward"),
+    "calculated": ("calculation", "pro", "rata", "date", "joins", "january", "december"),
     "vacation": ("hr", "policy", "leave", "employee"),
+    "join": ("joins", "joining", "organization", "date", "january", "december", "pro", "rata", "leave"),
+    "joined": ("joins", "joining", "organization", "date", "january", "december", "pro", "rata", "leave"),
+    "joining": ("joins", "organization", "date", "january", "december", "pro", "rata", "leave"),
+    "mid": ("joins", "organization", "date", "january", "december", "pro", "rata", "leave"),
+    "midyear": ("joins", "organization", "date", "january", "december", "pro", "rata", "leave"),
     "maternity": ("hr", "policy", "leave", "employee"),
+    "types": ("classification", "description", "privilege", "casual", "sick", "maternity", "paternity", "bereavement", "relocation", "loss", "pay"),
     "encash": ("leave", "policy", "encashment"),
     "encashed": ("leave", "policy", "encash", "encashment"),
     "encashment": ("leave", "policy", "encash"),
@@ -132,6 +164,19 @@ QUERY_EXPANSION_MAP = {
     "purpose": ("leave", "policy", "objective", "scope"),
     "pto": ("hr", "policy", "leave"),
     "payroll": ("hr", "policy", "employee", "salary"),
+    # Leave exhaustion / loss-of-pay synonyms — bridges user vocabulary to document terms
+    "exhausted": ("leave", "loss", "pay", "without", "lop", "privilege", "casual", "sick", "carry"),
+    "exhaust": ("leave", "loss", "pay", "without", "lop", "privilege", "casual", "sick"),
+    "balance": ("leave", "privilege", "casual", "sick", "carry", "forward", "unused", "lapse"),
+    "balances": ("leave", "privilege", "casual", "sick", "carry", "forward", "unused", "lapse"),
+    "unused": ("leave", "lapse", "carry", "forward", "casual", "sick", "privilege"),
+    "lapse": ("leave", "unused", "casual", "sick", "end", "year", "forfeit"),
+    "forfeit": ("leave", "unused", "lapse", "casual", "sick"),
+    "lop": ("loss", "pay", "leave", "without", "hr", "approval"),
+    "unpaid": ("leave", "loss", "pay", "without", "lop", "hr"),
+    "before": ("prior", "approval", "advance", "leave", "application"),
+    "approval": ("prior", "leave", "manager", "line", "application", "hr"),
+    "apply": ("leave", "application", "prior", "approval", "hr", "system"),
     "password": ("security", "policy", "credentials", "authentication", "access", "definition"),
     "passwords": ("security", "policy", "credentials", "authentication", "access", "definition"),
     "credential": ("security", "policy", "password", "authentication", "access"),
@@ -199,6 +244,7 @@ POLICY_DOMAIN_TERMS = {
     ),
 }
 GENERIC_RELEVANCE_TERMS = {
+    "according",
     "allow",
     "allowed",
     "annually",
@@ -213,24 +259,30 @@ GENERIC_RELEVANCE_TERMS = {
     "following",
     "give",
     "given",
-    "happen",
-    "happens",
+    # NOTE: "happen"/"happens" intentionally NOT in GENERIC_RELEVANCE_TERMS —
+    # they are meaningful in policy questions like "What happens if leave is exhausted?"
+    # and must not be suppressed from keyword scoring.
+    "important",
     "many",
     "must",
     "need",
     "number",
+    "organization",
     "page",
     "pages",
     "part",
     "per",
     "provided",
     "provide",
+    "take",
     # NOTE: "purpose" intentionally NOT in GENERIC_RELEVANCE_TERMS —
     # it is a meaningful term in "purpose of the leave policy" queries
     # and must not be suppressed from scoring.
     "required",
     "section",
     "show",
+    "type",
+    "used",
     "what",
     "when",
     "where",
@@ -240,6 +292,7 @@ GENERIC_RELEVANCE_TERMS = {
     "years",
 }
 QUERY_STOPWORDS = {
+    "according",
     "about",
     "allowed",
     "annual",
@@ -251,14 +304,17 @@ QUERY_STOPWORDS = {
     "from",
     "have",
     "how",
+    "important",
     "into",
     "many",
     "number",
     "only",
+    "organization",
     "per",
     "provide",
     "provided",
     "section",
+    "take",
     "tell",
     "that",
     "the",
@@ -266,10 +322,13 @@ QUERY_STOPWORDS = {
     "there",
     "these",
     "this",
+    "type",
+    "used",
     "what",
     "when",
     "where",
     "which",
+    "why",
     "with",
     "year",
     "years",
@@ -310,13 +369,15 @@ FOCUS_PHRASE_GENERIC_TERMS = {
     "many",
     "number",
 }
-RETRIEVAL_EMPTY_MESSAGE = "I could not find relevant information in the available documents to answer this question."
-NO_RELEVANT_INFORMATION_MESSAGE = "No relevant information found in your documents."
+RETRIEVAL_EMPTY_MESSAGE = "Not found in document"
+NO_RELEVANT_INFORMATION_MESSAGE = "Not found in document"
 SMALL_TALK_REDIRECT_MESSAGE = "Hello! Please ask a document-related question."
 MIN_COMBINED_SCORE_THRESHOLD = min(
     max(float(os.getenv("MIN_COMBINED_SCORE_THRESHOLD", "0.35")), 0.0),
     1.0,
 )
+MIN_VECTOR_SIMILARITY = min(max(float(os.getenv("MIN_VECTOR_SIMILARITY", "0.60")), 0.0), 1.0)
+MIN_RELEVANT_ANSWER_SCORE = min(max(float(os.getenv("MIN_RELEVANT_ANSWER_SCORE", "0.45")), 0.0), 1.0)
 VECTOR_SEARCH_TIMEOUT_SECONDS = max(float(os.getenv("VECTOR_SEARCH_TIMEOUT_SECONDS", "8.0")), 0.1)
 QUERY_VECTOR_TIMEOUT_SECONDS = max(float(os.getenv("QUERY_VECTOR_TIMEOUT_SECONDS", "8.0")), 0.1)
 RECURSIVE_REFINEMENT_TIMEOUT_SECONDS = max(
@@ -345,8 +406,30 @@ VECTOR_INFO_CACHE_TTL_SECONDS = max(int(os.getenv("VECTOR_INFO_CACHE_TTL_SECONDS
 ANSWER_CACHE_TTL_SECONDS = max(int(os.getenv("ANSWER_CACHE_TTL_SECONDS", "21600")), 60)
 ANSWER_CACHE_MAX_ITEMS = max(int(os.getenv("ANSWER_CACHE_MAX_ITEMS", "512")), 32)
 MAX_VECTOR_RESULTS = max(int(os.getenv("MAX_VECTOR_RESULTS", "5")), 1)
-MAX_RERANK_CANDIDATES = max(int(os.getenv("MAX_RERANK_CANDIDATES", "10")), 1)
-MAX_CONTEXT_CHUNKS = max(int(os.getenv("MAX_CONTEXT_CHUNKS", "4")), 1)
+MAX_RERANK_CANDIDATES = max(int(os.getenv("MAX_RERANK_CANDIDATES", str(TOP_K_CANDIDATES))), TOP_K_RESULTS)
+FINAL_CONTEXT_CHUNKS = max(3, min(int(os.getenv("FINAL_CONTEXT_CHUNKS", str(min(TOP_K_RESULTS, 5)))), 5))
+MAX_CONTEXT_CHUNKS = FINAL_CONTEXT_CHUNKS
+MIN_SEMANTIC_RELEVANCE = min(max(float(os.getenv("MIN_SEMANTIC_RELEVANCE", "0.5")), 0.0), 1.0)
+NEAR_DUPLICATE_SIMILARITY_THRESHOLD = min(
+    max(float(os.getenv("NEAR_DUPLICATE_SIMILARITY_THRESHOLD", "0.95")), 0.80),
+    0.999,
+)
+DIVERSITY_MMR_LAMBDA = min(max(float(os.getenv("DIVERSITY_MMR_LAMBDA", "0.72")), 0.0), 1.0)
+MIN_DIVERSE_CHUNKS = max(3, min(int(os.getenv("MIN_DIVERSE_CHUNKS", "3")), FINAL_CONTEXT_CHUNKS))
+RERANKER_ENABLED = str(os.getenv("RAG_RERANKER_ENABLED", "true")).strip().lower() not in {
+    "0",
+    "false",
+    "no",
+}
+RERANKER_MODEL_NAME = (
+    os.getenv("RAG_RERANKER_MODEL_NAME", "cross-encoder/ms-marco-MiniLM-L-6-v2").strip()
+    or "cross-encoder/ms-marco-MiniLM-L-6-v2"
+)
+RERANKER_ALLOW_DOWNLOAD = str(os.getenv("RAG_RERANKER_ALLOW_DOWNLOAD", "false")).strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
 LEXICAL_FALLBACK_LIMIT = max(int(os.getenv("LEXICAL_FALLBACK_LIMIT", "20")), 1)
 CONTEXT_MAX_PROMPT_TOKENS = max(int(os.getenv("CONTEXT_MAX_PROMPT_TOKENS", "1200")), 256)
 CONTEXT_PREVIEW_CHARS = max(int(os.getenv("CONTEXT_PREVIEW_CHARS", "300")), 100)
@@ -357,7 +440,7 @@ QUERY_RESULT_CACHE_TTL_SECONDS = max(int(os.getenv("QUERY_RESULT_CACHE_TTL_SECON
 QUERY_RESULT_CACHE_MAX_ITEMS = max(int(os.getenv("QUERY_RESULT_CACHE_MAX_ITEMS", "256")), 32)
 POLL_RESPONSE_CACHE_TTL_SECONDS = max(float(os.getenv("POLL_RESPONSE_CACHE_TTL_SECONDS", "2")), 0.5)
 LLM_TIMEOUT_SECONDS = max(float(os.getenv("LLM_TIMEOUT_SECONDS", "25")), 1.0)
-LLM_MAX_OUTPUT_TOKENS = max(int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "500")), 128)
-# Enforce deterministic generation for cross-user consistency.
-LLM_TEMPERATURE = 0.0
+LLM_MAX_OUTPUT_TOKENS = max(int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "300")), 128)
+# Keep generation grounded while allowing complete policy prose.
+LLM_TEMPERATURE = 0.2
 LLM_TOP_P = 1.0

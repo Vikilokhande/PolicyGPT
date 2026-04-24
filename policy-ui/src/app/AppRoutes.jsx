@@ -9,6 +9,7 @@ const AdminDashboard = lazy(() => import("../pages/AdminDashboard"));
 const HRWorkspace = lazy(() => import("../pages/HRWorkspace"));
 const Login = lazy(() => import("../pages/Login"));
 const Register = lazy(() => import("../pages/Register"));
+const VoiceAssistantPage = lazy(() => import("../pages/VoiceAssistantPage"));
 
 export default function AppRoutes() {
   return (
@@ -19,6 +20,14 @@ export default function AppRoutes() {
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
+        <Route
+          path="/voice"
+          element={
+            <ProtectedRoute allowedRoles={["employee", "admin", "hr"]}>
+              <VoiceAssistantPage />
+            </ProtectedRoute>
+          }
+        />
 
         {/* Employee dashboard */}
         <Route

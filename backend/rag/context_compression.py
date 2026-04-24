@@ -1,10 +1,13 @@
 import math
 import re
 from collections import defaultdict
+from functools import lru_cache
+from pathlib import Path
 
 from langchain_core.documents import Document as LangChainDocument
 
 from . import config
+from .diversity import text_similarity
 from .logging_utils import log_pipeline_trace
 from .normalization import cached_normalize_text
 from .query_processing import build_query_profile, phrase_match_size
@@ -37,6 +40,36 @@ def _split_sentences(text: str) -> list[str]:
     return [sentence for sentence in raw_sentences if sentence]
 
 
+def _sentence_is_duplicate(sentence: str, selected_sentences) -> bool:
+    normalized_sentence = " ".join(str(sentence or "").split()).strip()
+    if not normalized_sentence:
+        return True
+    for selected_sentence in selected_sentences:
+        normalized_selected_sentence = " ".join(str(selected_sentence or "").split()).strip()
+        if not normalized_selected_sentence:
+            continue
+        if normalized_sentence == normalized_selected_sentence:
+            return True
+        if text_similarity(normalized_sentence, normalized_selected_sentence) >= config.CONTEXT_SENTENCE_DEDUPE_THRESHOLD:
+            return True
+    return False
+
+
+def _merge_sentences(*sentence_groups) -> tuple[list[str], int]:
+    merged_sentences = []
+    removed_sentences = 0
+    for sentences in sentence_groups:
+        for sentence in sentences or []:
+            normalized_sentence = " ".join(str(sentence or "").split()).strip()
+            if not normalized_sentence:
+                continue
+            if _sentence_is_duplicate(normalized_sentence, merged_sentences):
+                removed_sentences += 1
+                continue
+            merged_sentences.append(normalized_sentence)
+    return merged_sentences, removed_sentences
+
+
 def _sentence_document(sentence: str, document) -> LangChainDocument:
     return LangChainDocument(
         page_content=sentence,
@@ -66,6 +99,184 @@ def _document_score(question: str, document) -> float:
     return keyword_score + overlap_score + title_bonus
 
 
+def _page_label(document) -> str:
+    page_number = (getattr(document, "metadata", {}) or {}).get("page")
+    return str(page_number + 1) if isinstance(page_number, int) else "unknown"
+
+
+def _source_name(document) -> str:
+    metadata = getattr(document, "metadata", {}) or {}
+    return str(
+        metadata.get("document_name")
+        or metadata.get("source_name")
+        or metadata.get("source")
+        or metadata.get("title")
+        or metadata.get("document_filename")
+        or metadata.get("filename")
+        or "Unknown source"
+    ).strip()
+
+
+def _document_id(document) -> str:
+    return str((getattr(document, "metadata", {}) or {}).get("document_id") or "").strip()
+
+
+def _chunk_id(document) -> str:
+    metadata = getattr(document, "metadata", {}) or {}
+    return str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip()
+
+
+def _chunk_similarity(document) -> float:
+    try:
+        return float((getattr(document, "metadata", {}) or {}).get("score") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@lru_cache(maxsize=256)
+def _local_pdf_page_text(file_name: str, page_index: int) -> str:
+    normalized_file_name = str(file_name or "").strip()
+    if not normalized_file_name:
+        return ""
+
+    candidate_paths = [
+        Path("policies") / normalized_file_name,
+        Path("backend") / "temp" / normalized_file_name,
+    ]
+    source_path = next((path for path in candidate_paths if path.exists() and path.is_file()), None)
+    if source_path is None:
+        return ""
+
+    try:
+        try:
+            from pypdf import PdfReader
+        except Exception:
+            from PyPDF2 import PdfReader
+
+        reader = PdfReader(str(source_path))
+        if page_index < 0 or page_index >= len(reader.pages):
+            return ""
+        return " ".join(str(reader.pages[page_index].extract_text() or "").split()).strip()
+    except Exception:
+        return ""
+
+
+def _candidate_source_files(document) -> list[str]:
+    metadata = getattr(document, "metadata", {}) or {}
+    candidates = []
+    for key in ("source_name", "source", "filename", "document_filename", "title"):
+        value = str(metadata.get(key) or "").strip()
+        if value and value not in candidates:
+            candidates.append(value)
+    return candidates
+
+
+def _expanded_context_text(question: str, document) -> str:
+    metadata = getattr(document, "metadata", {}) or {}
+    page_index = metadata.get("page")
+    if not isinstance(page_index, int):
+        return " ".join(str(getattr(document, "page_content", "") or "").split()).strip()
+
+    normalized_question = cached_normalize_text(question)
+    include_previous_page = bool(
+        page_index > 0
+        and re.search(r"\b(type|types|classification|available|entitlement|eligible|eligibility|calculated|joining|mid)\b", normalized_question)
+    )
+    candidate_page_indexes = ([page_index - 1] if include_previous_page else []) + [page_index]
+
+    for file_name in _candidate_source_files(document):
+        page_texts = [
+            _local_pdf_page_text(file_name, candidate_page_index)
+            for candidate_page_index in candidate_page_indexes
+        ]
+        page_texts = [page_text for page_text in page_texts if page_text]
+        if page_texts:
+            return "\n\n".join(page_texts)
+
+    return " ".join(str(getattr(document, "page_content", "") or "").split()).strip()
+
+
+def _fit_complete_sentences(text: str, remaining_tokens: int) -> str:
+    normalized_text = " ".join(str(text or "").split()).strip()
+    if not normalized_text:
+        return ""
+    if estimate_tokens(normalized_text) <= remaining_tokens:
+        return normalized_text
+
+    selected_sentences = []
+    used_tokens = 0
+    for sentence in _split_sentences(normalized_text):
+        sentence_tokens = estimate_tokens(sentence)
+        if selected_sentences and used_tokens + sentence_tokens > remaining_tokens:
+            break
+        if not selected_sentences and sentence_tokens > remaining_tokens:
+            return sentence
+        selected_sentences.append(sentence)
+        used_tokens += sentence_tokens
+
+    return " ".join(selected_sentences).strip()
+
+
+def _group_documents_for_context(question: str, documents) -> tuple[list[dict[str, object]], int]:
+    grouped_sections = []
+    grouped_map = {}
+    removed_sentences = 0
+
+    for document in documents or []:
+        expanded_text = _expanded_context_text(question, document)
+        if not expanded_text:
+            continue
+
+        metadata = getattr(document, "metadata", {}) or {}
+        group_key = (
+            _document_id(document),
+            metadata.get("page"),
+            _source_name(document),
+        )
+        group = grouped_map.get(group_key)
+        if group is None:
+            group = {
+                "document": document,
+                "score": _document_score(question, document) + _chunk_similarity(document),
+                "sentences": [],
+                "chunk_ids": [],
+            }
+            grouped_map[group_key] = group
+            grouped_sections.append(group)
+
+        group["score"] = max(float(group["score"]), _document_score(question, document) + _chunk_similarity(document))
+        chunk_id = _chunk_id(document)
+        if chunk_id and chunk_id not in group["chunk_ids"]:
+            group["chunk_ids"].append(chunk_id)
+        merged_sentences, removed_count = _merge_sentences(group["sentences"], _split_sentences(expanded_text))
+        group["sentences"] = merged_sentences
+        removed_sentences += removed_count
+
+    grouped_sections.sort(
+        key=lambda item: (
+            -float(item.get("score", 0.0) or 0.0),
+            _document_id(item["document"]),
+            _chunk_id(item["document"]),
+        ),
+    )
+    return grouped_sections, removed_sentences
+
+
+def _format_context_section(document, text: str, *, chunk_ids=None) -> str:
+    metadata_lines = [
+        f"[{_source_name(document)} - Page {_page_label(document)}]",
+        f"Document ID: {_document_id(document)}",
+    ]
+    resolved_chunk_ids = [str(chunk_id or "").strip() for chunk_id in (chunk_ids or ()) if str(chunk_id or "").strip()]
+    chunk_id = _chunk_id(document)
+    if not resolved_chunk_ids and chunk_id:
+        resolved_chunk_ids.append(chunk_id)
+    if resolved_chunk_ids:
+        metadata_lines.append(f"Chunk ID: {', '.join(sorted(dict.fromkeys(resolved_chunk_ids)))}")
+    metadata_lines.extend(["Content:", text.strip()])
+    return "\n".join(line for line in metadata_lines if str(line or "").strip())
+
+
 def compress_context_for_question(
     question: str,
     documents,
@@ -73,134 +284,89 @@ def compress_context_for_question(
     max_tokens: int | None = None,
 ) -> dict[str, object]:
     token_budget = max_tokens or config.CONTEXT_MAX_PROMPT_TOKENS
-    profile = build_query_profile(question)
-    ranked_sentences = []
     ranked_documents = sorted(
         list(documents or []),
-        key=lambda document: (-_document_score(question, document), len(document.page_content or "")),
+        key=lambda document: (
+            -_document_score(question, document),
+            -_chunk_similarity(document),
+            _document_id(document),
+            _chunk_id(document),
+        ),
     )
-    if ranked_documents:
-        max_documents = min(len(ranked_documents), max(3, config.MAX_CONTEXT_CHUNKS))
-        selected_documents = ranked_documents[:max_documents]
-    else:
-        selected_documents = list(documents or [])
-
-    for document_index, document in enumerate(selected_documents):
-        source_name = (
-            (document.metadata or {}).get("source_name")
-            or (document.metadata or {}).get("source")
-            or "Unknown source"
-        )
-        page_number = (document.metadata or {}).get("page")
-        page_label = str(page_number + 1) if isinstance(page_number, int) else "unknown"
-        sentences = _split_sentences(document.page_content or "")
-        if not sentences:
-            sentences = [" ".join(str(document.page_content or "").split()).strip()]
-
-        sentence_entries = []
-        for sentence_index, sentence in enumerate(sentences):
-            normalized_sentence = cached_normalize_text(sentence)
-            if not normalized_sentence:
-                continue
-
-            score = _sentence_score(profile, sentence, document, sentence_index)
-            contains_keyword = any(
-                term in normalized_sentence
-                for term in (profile.get("ranked_terms") or profile.get("query_terms") or ())
-            )
-            if not contains_keyword and score <= 0:
-                continue
-
-            sentence_entries.append(
-                {
-                    "document_index": document_index,
-                    "sentence_index": sentence_index,
-                    "score": score + (6.0 if contains_keyword else 0.0),
-                    "source_name": str(source_name).strip(),
-                    "page_label": page_label,
-                    "sentence": sentence.strip(),
-                }
-            )
-
-        if sentence_entries:
-            best_sentence = max(sentence_entries, key=lambda item: (item["score"], -item["sentence_index"]))
-            ranked_sentences.append(best_sentence | {"required": True})
-
-        ranked_sentences.extend(
-            entry | {"required": False}
-            for entry in sentence_entries
-        )
-
-    ranked_sentences.sort(
-        key=lambda item: (
-            not item["required"],
-            -item["score"],
-            item["document_index"],
-            item["sentence_index"],
-        )
-    )
-
-    selected_groups: dict[tuple[str, str], list[dict[str, object]]] = defaultdict(list)
-    selected_sentence_keys = set()
+    grouped_sections, merged_sentence_duplicates = _group_documents_for_context(question, ranked_documents)
+    selected_sections = []
+    selected_chunk_keys = set()
+    global_sentences = []
     used_tokens = 0
 
-    for entry in ranked_sentences:
-        sentence_key = (entry["document_index"], entry["sentence_index"], entry["sentence"])
-        if sentence_key in selected_sentence_keys:
+    for section in grouped_sections:
+        document = section["document"]
+        merged_sentences, removed_sentence_count = _merge_sentences(global_sentences, section.get("sentences") or [])
+        section_sentences = merged_sentences[len(global_sentences):]
+        merged_sentence_duplicates += removed_sentence_count
+        if not section_sentences:
+            continue
+        global_sentences.extend(section_sentences)
+
+        normalized_chunk = " ".join(section_sentences).strip()
+        if not normalized_chunk:
             continue
 
-        heading = f"[{entry['source_name']} - Page {entry['page_label']}]"
-        sentence_tokens = estimate_tokens(f"{heading}\n{entry['sentence']}")
-        if used_tokens and (used_tokens + sentence_tokens) > token_budget:
+        chunk_key = (_source_name(document), _page_label(document), normalized_chunk[:160])
+        if chunk_key in selected_chunk_keys:
             continue
 
-        used_tokens += sentence_tokens
-        selected_sentence_keys.add(sentence_key)
-        selected_groups[(entry["source_name"], entry["page_label"])].append(entry)
+        header_tokens = estimate_tokens(
+            f"[{_source_name(document)} - Page {_page_label(document)}] "
+            f"Document ID: {_document_id(document)} Chunk ID: {', '.join(section.get('chunk_ids') or [_chunk_id(document)])} Content:"
+        )
+        remaining_tokens = token_budget - used_tokens - header_tokens
+        if remaining_tokens <= 0:
+            break
+
+        context_text = _fit_complete_sentences(normalized_chunk, remaining_tokens)
+        if not context_text:
+            continue
+
+        formatted_section = _format_context_section(document, context_text, chunk_ids=section.get("chunk_ids"))
+        section_tokens = estimate_tokens(formatted_section)
+        if selected_sections and used_tokens + section_tokens > token_budget:
+            continue
+
+        selected_sections.append(formatted_section)
+        selected_chunk_keys.add(chunk_key)
+        used_tokens += section_tokens
 
         if used_tokens >= token_budget:
             break
 
-    if not selected_groups and documents:
-        first_document = documents[0]
-        source_name = (
-            (first_document.metadata or {}).get("source_name")
-            or (first_document.metadata or {}).get("source")
-            or "Unknown source"
+    if not selected_sections and grouped_sections:
+        first_section = grouped_sections[0]
+        first_document = first_section["document"]
+        fallback_text = _fit_complete_sentences(
+            " ".join(first_section.get("sentences") or []),
+            max(64, token_budget),
         )
-        page_number = (first_document.metadata or {}).get("page")
-        page_label = str(page_number + 1) if isinstance(page_number, int) else "unknown"
-        fallback_sentence = _sentence_preview(first_document.page_content or "", limit=600)
-        selected_groups[(str(source_name).strip(), page_label)].append(
-            {
-                "source_name": str(source_name).strip(),
-                "page_label": page_label,
-                "sentence": fallback_sentence,
-            }
+        if fallback_text:
+            selected_sections.append(
+                _format_context_section(first_document, fallback_text, chunk_ids=first_section.get("chunk_ids"))
+            )
+    elif not selected_sections and ranked_documents:
+        first_document = ranked_documents[0]
+        fallback_text = _fit_complete_sentences(
+            str(getattr(first_document, "page_content", "") or ""),
+            max(64, token_budget),
         )
+        if fallback_text:
+            selected_sections.append(_format_context_section(first_document, fallback_text))
 
-    context_sections = []
-    for (source_name, page_label), entries in sorted(
-        selected_groups.items(),
-        key=lambda item: (item[0][0].lower(), item[0][1]),
-    ):
-        ordered_sentences = [
-            entry["sentence"]
-            for entry in sorted(entries, key=lambda item: (item.get("document_index", 0), item.get("sentence_index", 0)))
-        ]
-        deduped_sentences = list(dict.fromkeys(sentence for sentence in ordered_sentences if sentence))
-        if not deduped_sentences:
-            continue
-
-        context_sections.append(
-            f"[{source_name} - Page {page_label}]\n" + " ".join(deduped_sentences)
-        )
-
-    compressed_context = "\n\n".join(section for section in context_sections if section.strip()).strip()
+    compressed_context = "\n\n".join(section for section in selected_sections if section.strip()).strip()
     log_pipeline_trace(
         stage="context_build",
         input_count=len(list(documents or [])),
-        output_count=len(context_sections),
+        output_count=len(selected_sections),
+        merged_sections=len(grouped_sections),
+        removed_duplicate_sentences=merged_sentence_duplicates,
     )
     return {
         "context": compressed_context,

@@ -101,6 +101,57 @@ def document_details(document, db: Session | None = None):
     return document_details_with_options(document, db=db, with_highlight=True)
 
 
+def _safe_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _source_display_page(document) -> int | None:
+    return page_number(document) if document else None
+
+
+def _source_ranking_key(document, *, index: int) -> tuple[float, float, int]:
+    metadata = getattr(document, "metadata", {}) or {}
+    rerank_score = metadata.get("final_score", metadata.get("selection_score", metadata.get("rerank_score", metadata.get("cross_encoder_score"))))
+    score = metadata.get("score", metadata.get("final_score", metadata.get("combined_relevance", metadata.get("cross_encoder_score", 0.0))))
+    return (
+        _safe_float(rerank_score) if rerank_score is not None else -1.0,
+        _safe_float(score),
+        -int(index),
+    )
+
+
+def _ranked_source_entries(documents, db: Session | None = None):
+    if not documents:
+        return []
+
+    record_map = document_record_map(documents, db=db)
+    ranked_sources = {}
+
+    for index, document in enumerate(documents or []):
+        document_record = document_record_for_result(document, db=db, record_map=record_map)
+        document_name = str(resolved_document_name(document, document_record) or "").strip()
+        page = _source_display_page(document)
+        if not document_name:
+            continue
+
+        source_key = (document_name, page)
+        candidate = {
+            "document": document,
+            "document_name": document_name,
+            "page": page,
+            "line": f"{document_name} - Page {page}" if page is not None else document_name,
+            "ranking_key": _source_ranking_key(document, index=index),
+        }
+        existing_candidate = ranked_sources.get(source_key)
+        if existing_candidate is None or candidate["ranking_key"] > existing_candidate["ranking_key"]:
+            ranked_sources[source_key] = candidate
+
+    return sorted(ranked_sources.values(), key=lambda item: item["ranking_key"], reverse=True)
+
+
 def document_details_with_options(document, db: Session | None = None, with_highlight: bool = True):
     if not document:
         return {
@@ -135,22 +186,19 @@ def document_details_with_options(document, db: Session | None = None, with_high
 
 
 def sources_payload(documents, db: Session | None = None):
-    if not documents:
+    ranked_sources = _ranked_source_entries(documents, db=db)
+    if not ranked_sources:
         return []
-
-    record_map = document_record_map(documents, db=db)
-    resolved = {
-        resolved_document_name(document, document_record_for_result(document, db=db, record_map=record_map))
-        for document in documents
-        if document
-    }
-    return sorted(source for source in resolved if source)
+    top_source = ranked_sources[0]
+    if top_source.get("page") is None:
+        return []
+    return [top_source["line"]]
 
 
 def response_headers(details, sources):
     return {
         "X-Document-Name": details["document_name"] or "",
-        "X-Document-Id": details["document_id"] or "",
+        "X-Document-Id": "",
         "X-Page-Number": str(details["page_number"] or ""),
         "X-Highlighted-Pdf-Path": details["highlighted_pdf_path"] or "",
         "X-Source-Link": details["source_link"] or "",

@@ -22,11 +22,13 @@ def status_event(status: str, message: str) -> str:
 
 
 def token_event(token: str) -> str:
+    chunk = str(token or "")
     return encode_sse_event(
         "token",
         {
             "type": "token",
-            "token": str(token or ""),
+            "token": chunk,
+            "chunk": chunk,
         },
     )
 
@@ -35,6 +37,7 @@ def complete_event(*, answer_payload: dict | None = None) -> str:
     payload = {
         "type": "complete",
         "status": "done",
+        "done": True,
     }
     if answer_payload is not None:
         payload["answer_payload"] = answer_payload

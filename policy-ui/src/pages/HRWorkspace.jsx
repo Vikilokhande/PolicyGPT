@@ -5,6 +5,7 @@ import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
 import Modal from "../ui/Modal";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
+import VoiceAssistantLauncher from "../voice/VoiceAssistantLauncher";
 import { buildAnalyticsSnapshot } from "../services/analyticsService";
 import { updateHrRequest } from "../services/hrService";
 
@@ -227,6 +228,7 @@ export default function HRWorkspace() {
       </Modal>
 
       <ToastViewport toasts={assistant.toasts} />
+      <VoiceAssistantLauncher onClick={() => navigate("/voice")} />
     </>
   );
 }

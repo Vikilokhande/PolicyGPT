@@ -290,6 +290,7 @@ export default function useAssistantWorkspace({
   const localDocumentStateRef = useRef(buildInitialDocumentState());
   const progressTimersRef = useRef([]);
   const streamedMessageIdsRef = useRef(new Set());
+  const streamedAnswerBuffersRef = useRef({});
   const historyRequestVersionRef = useRef(0);
   const isUserTypingRef = useRef(false);
   const sessionJustResetRef = useRef(false);
@@ -723,25 +724,7 @@ export default function useAssistantWorkspace({
             };
           });
 
-          if (streamedMessageIdsRef.current.has(messageId)) {
-            return;
-          }
-
-          setChatMessagesState((current) =>
-            fromServiceState(
-              updateMessage(
-                toServiceState(current),
-                sessionId,
-                messageId,
-                (message) => ({
-                  ...message,
-                  content: label,
-                  placeholderActive: true,
-                  status: "streaming",
-                })
-              )
-            )
-          );
+          void label;
         }, delay);
 
         progressTimersRef.current.push(timer);
@@ -781,7 +764,7 @@ export default function useAssistantWorkspace({
     const assistantMessage = {
       ...createChatMessage({
         role: "assistant",
-        content: PROGRESS_PHASES[0].label,
+        content: "",
         status: "streaming",
         scope: searchScope,
         documentId: payload.documentId,
@@ -790,6 +773,7 @@ export default function useAssistantWorkspace({
     };
 
     streamedMessageIdsRef.current.delete(assistantMessage.id);
+    streamedAnswerBuffersRef.current[assistantMessage.id] = "";
     sessionJustResetRef.current = false;
 
     setChatMessagesState((current) =>
@@ -819,6 +803,7 @@ export default function useAssistantWorkspace({
         token,
         (partialAnswer) => {
           streamedMessageIdsRef.current.add(assistantMessage.id);
+          streamedAnswerBuffersRef.current[assistantMessage.id] = partialAnswer || "";
 
           setChatMessagesState((current) =>
             fromServiceState(
@@ -892,11 +877,18 @@ export default function useAssistantWorkspace({
         );
       }
 
+      const finalRenderedAnswer =
+        streamedAnswerBuffersRef.current[assistantMessage.id] || fullAnswer || "";
+      console.debug("frontend_final_render", {
+        messageId: assistantMessage.id,
+        answer: finalRenderedAnswer,
+      });
+
       if (!streamedMessageIdsRef.current.has(assistantMessage.id)) {
         setChatMessagesState((current) =>
           fromServiceState(
             updateMessage(toServiceState(current), resolvedSessionId, assistantMessage.id, () => ({
-              content: fullAnswer,
+              content: finalRenderedAnswer,
               placeholderActive: false,
               status: "complete",
             }))
@@ -907,7 +899,7 @@ export default function useAssistantWorkspace({
           fromServiceState(
             updateMessage(toServiceState(current), resolvedSessionId, assistantMessage.id, (message) => ({
               ...message,
-              content: fullAnswer || message.content,
+              content: message.content,
               placeholderActive: false,
               status: "complete",
             }))
@@ -957,6 +949,8 @@ export default function useAssistantWorkspace({
         phaseLabel: "Request failed",
       }));
       pushToast(message, "error");
+    } finally {
+      delete streamedAnswerBuffersRef.current[assistantMessage.id];
     }
   }
 

@@ -25,9 +25,10 @@ from backend.rag.cache_utils import (
     build_answer_cache_payload,
     get_cached_answer,
     set_cached_answer,
+    should_bypass_cache_for_question,
 )
 from backend.rag.answer_formatter import format_answer_section
-from backend.rag.llm_runtime import generate_llm_answer, stream_text_tokens
+from backend.rag.llm_runtime import build_llm_input_audit, generate_llm_answer, stream_text_tokens
 from backend.rag.logging_utils import log_pipeline_trace
 from backend.rag.query_processing import classify_query_intent
 from backend.rag.query_normalizer import normalize_query_for_retrieval
@@ -58,16 +59,37 @@ from .query_answers import (
 )
 from .query_cache import document_source_signature, get_cached_query_execution_payload, get_query_execution_payload
 from .query_support import (
+    NOT_FOUND_IN_DOCUMENT_MESSAGE,
     context_has_meaningful_text,
     empty_answer_payload,
     extract_answer_text,
     format_context_for_llm,
     is_fallback_response_text,
     is_not_found_answer,
+    normalized_response_answer,
     normalize_context_text,
 )
 
 logger = logging.getLogger(__name__)
+DEBUG_LOG_TEXT_LIMIT = 12000
+
+
+def _debug_stage_log(stage: str, *, current_user: User | None, question: str = "", **payload):
+    user_id = getattr(current_user, "id", None)
+    logger.info(
+        "%s user_id=%s question=%s payload=%s",
+        stage,
+        user_id,
+        str(question or "").strip()[:200],
+        payload,
+    )
+
+
+def _debug_text(value: str, *, limit: int = DEBUG_LOG_TEXT_LIMIT) -> str:
+    normalized = str(value or "")
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[:limit].rstrip() + "\n...[truncated]"
 
 
 def _retrieved_document_ids(documents) -> list[str]:
@@ -82,6 +104,72 @@ def _retrieved_document_ids(documents) -> list[str]:
         document_ids.append(normalized_id)
 
     return document_ids
+
+
+def _retrieved_chunk_ids(documents) -> list[str]:
+    chunk_ids = []
+    seen_ids = set()
+
+    for document in documents or []:
+        metadata = getattr(document, "metadata", {}) or {}
+        normalized_id = str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip()
+        if not normalized_id or normalized_id in seen_ids:
+            continue
+        seen_ids.add(normalized_id)
+        chunk_ids.append(normalized_id)
+
+    return chunk_ids
+
+
+def _retrieved_chunks_preview(documents, *, limit: int = 5) -> list[dict[str, object]]:
+    preview = []
+    for index, document in enumerate(list(documents or [])[:limit], start=1):
+        metadata = getattr(document, "metadata", {}) or {}
+        preview.append(
+            {
+                "rank": index,
+                "document_id": str(metadata.get("document_id") or "").strip(),
+                "source": str(metadata.get("source_name") or metadata.get("source") or "").strip(),
+                "page": metadata.get("page"),
+                "chunk_id": str(metadata.get("chunk_id") or metadata.get("section_id") or "").strip(),
+                "score": metadata.get("score"),
+                "preview": _debug_text(" ".join(str(getattr(document, "page_content", "") or "").split()).strip(), limit=600),
+            }
+        )
+    return preview
+
+
+def _log_final_context(*, current_user: User, user_role: str, scope: str, document_id: str, documents):
+    log_event(
+        "FINAL_CONTEXT",
+        user_id=current_user.id,
+        role=user_role,
+        scope=scope,
+        document_id=document_id,
+        chunks=_retrieved_chunks_preview(documents, limit=rag_config.FINAL_CONTEXT_CHUNKS),
+    )
+
+
+def _log_final_answer(
+    *,
+    current_user: User,
+    user_role: str,
+    scope: str,
+    document_id: str,
+    question: str,
+    answer_text: str,
+    source: str,
+):
+    log_event(
+        "FINAL_ANSWER",
+        user_id=current_user.id,
+        role=user_role,
+        scope=scope,
+        document_id=document_id,
+        question=question[:200],
+        source=source,
+        answer=_debug_text(answer_text),
+    )
 
 
 def _log_cache_event(
@@ -114,11 +202,13 @@ def _get_answer_cache_entry(
     document_id: str,
     cache_kind: str,
     current_document_ids=None,
+    current_chunk_ids=None,
     current_retrieved_chunks: int | None = None,
 ):
     cached_entry, cache_status = get_cached_answer(
         cache_key,
         current_document_ids=current_document_ids,
+        current_chunk_ids=current_chunk_ids,
         current_retrieved_chunks=current_retrieved_chunks,
     )
     if cached_entry is not None:
@@ -180,6 +270,7 @@ def _answer_cache_skip_reason(
     answer_text: str,
     sources,
     document_ids,
+    chunk_ids,
     retrieved_chunks: int,
     retrieval_diagnostics: dict | None = None,
     answer_reason: str = "",
@@ -196,6 +287,8 @@ def _answer_cache_skip_reason(
         return "insufficient_retrieved_chunks"
     if not document_ids:
         return "missing_document_ids"
+    if not chunk_ids:
+        return "missing_chunk_ids"
     if not list(sources or []):
         return "missing_sources"
     if str(diagnostics.get("score_gate_decision") or "blocked") != "passed":
@@ -235,12 +328,14 @@ def _set_answer_cache(
         return False
 
     current_document_ids = _retrieved_document_ids(docs)
+    current_chunk_ids = _retrieved_chunk_ids(docs)
     retrieved_chunks = len(docs or [])
     skip_reason = _answer_cache_skip_reason(
         cache_allowed=cache_allowed,
         answer_text=answer_text,
         sources=sources,
         document_ids=current_document_ids,
+        chunk_ids=current_chunk_ids,
         retrieved_chunks=retrieved_chunks,
         retrieval_diagnostics=retrieval_diagnostics,
         answer_reason=answer_reason,
@@ -267,6 +362,7 @@ def _set_answer_cache(
             sources=sources,
             retrieved_chunks=retrieved_chunks,
             document_ids=current_document_ids,
+            chunk_ids=current_chunk_ids,
         ),
     )
     return True
@@ -281,11 +377,16 @@ def _cached_sources_response(cached_entry, cached_query_payload=None):
     if not document_name and cached_sources:
         document_name = cached_sources[0]
 
+    page_number = details.get("page_number")
     return {
         "sources": cached_sources,
+        "source": {
+            "document_name": document_name or "",
+            "page": page_number,
+        } if document_name and page_number is not None else None,
         "document_name": document_name or "",
-        "document_id": details.get("document_id") or (cached_document_ids[0] if cached_document_ids else ""),
-        "page_number": details.get("page_number"),
+        "document_id": "",
+        "page_number": page_number,
         "highlighted_pdf_path": details.get("highlighted_pdf_path") or "",
         "highlight_boxes": details.get("highlight_boxes") or [],
         "source_link": details.get("source_link") or "",
@@ -386,6 +487,13 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
         document_id=document_id,
         question=question[:200],
     )
+    _debug_stage_log(
+        "ASK_BEFORE_RETRIEVAL",
+        current_user=current_user,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+    )
 
     details = document_details_with_options(None, db=None, with_highlight=False)
     headers = response_headers(details, [])
@@ -430,6 +538,31 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             scope=scope,
             document_id=document_id,
             user_id=current_user.id,
+        )
+        log_event(
+            "retrieved_chunks_preview",
+            user_id=current_user.id,
+            role=user_role,
+            scope=scope,
+            document_id=document_id,
+            chunks=_retrieved_chunks_preview(docs, limit=5),
+        )
+        log_event(
+            "retrieved_doc_ids",
+            user_id=current_user.id,
+            role=user_role,
+            scope=scope,
+            document_id=document_id,
+            document_ids=_retrieved_document_ids(docs),
+        )
+        _debug_stage_log(
+            "ASK_AFTER_RETRIEVAL",
+            current_user=current_user,
+            question=question,
+            scope=scope,
+            document_id=document_id,
+            retrieved_chunks=len(docs),
+            vector_search_called=bool(retrieval_diagnostics.get("vector_search_called")),
         )
     except Exception as exc:
         retrieval_error = exc
@@ -489,10 +622,26 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             retrieved_chunks=len(docs),
             error=str(getattr(retrieval_error, "detail", retrieval_error) or ""),
         )
-        fallback_answer = NO_RELEVANT_INFORMATION_MESSAGE
-        save_chat_history_safely(db, current_user.id, question, fallback_answer, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
+        fallback_answer = NOT_FOUND_IN_DOCUMENT_MESSAGE
+        fallback_message = format_answer_section(
+            question=question,
+            answer_text=fallback_answer,
+            source_lines=[],
+            index=1,
+            total_questions=1,
+        )
+        _log_final_answer(
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            question=question,
+            answer_text=fallback_message,
+            source="retrieval_error",
+        )
+        save_chat_history_safely(db, current_user.id, question, fallback_message, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
         log_total_query_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, request_started=request_started, result="retrieval-empty-after-error")
-        return _message_response(fallback_answer, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(fallback_answer))
+        return _message_response(fallback_message, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(fallback_answer))
 
     if not docs:
         log_event(
@@ -504,8 +653,24 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             document_id=document_id,
             retrieved_chunks=0,
         )
-        not_found_answer = NO_RELEVANT_INFORMATION_MESSAGE
-        save_chat_history_safely(db, current_user.id, question, not_found_answer, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
+        not_found_answer = NOT_FOUND_IN_DOCUMENT_MESSAGE
+        not_found_message = format_answer_section(
+            question=question,
+            answer_text=not_found_answer,
+            source_lines=[],
+            index=1,
+            total_questions=1,
+        )
+        _log_final_answer(
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            question=question,
+            answer_text=not_found_message,
+            source="no_docs",
+        )
+        save_chat_history_safely(db, current_user.id, question, not_found_message, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
         log_total_query_time(
             user_id=current_user.id,
             role=user_role,
@@ -514,7 +679,7 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             request_started=request_started,
             result="retrieval-empty" if not docs else "retrieval-blocked",
         )
-        return _message_response(not_found_answer, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(not_found_answer))
+        return _message_response(not_found_message, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(not_found_answer))
 
     if docs and not any(context_has_meaningful_text(payload.get("context") or "") for payload in question_payloads):
         fallback_context = format_context_for_llm(docs)
@@ -542,10 +707,26 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             retrieved_chunks=len(docs),
         )
         empty_context_answer, _ = grounded_answer_from_context(question, "", docs)
-        empty_context_answer = empty_context_answer or NO_RELEVANT_INFORMATION_MESSAGE
-        save_chat_history_safely(db, current_user.id, question, empty_context_answer, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
+        empty_context_answer = normalized_response_answer(empty_context_answer or NO_RELEVANT_INFORMATION_MESSAGE)
+        empty_context_message = format_answer_section(
+            question=question,
+            answer_text=empty_context_answer,
+            source_lines=[],
+            index=1,
+            total_questions=1,
+        )
+        _log_final_answer(
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            question=question,
+            answer_text=empty_context_message,
+            source="empty_context",
+        )
+        save_chat_history_safely(db, current_user.id, question, empty_context_message, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
         log_total_query_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, request_started=request_started, result="empty-context")
-        return _message_response(empty_context_answer, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(empty_context_answer))
+        return _message_response(empty_context_message, use_sse=sse_requested, headers=headers, status="searching", status_message="Searching documents...", answer_payload=empty_answer_payload(empty_context_answer))
 
     try:
         llm = get_llm()
@@ -563,7 +744,28 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             retrieved_chunks=len(docs),
         )
         fallback_answer_text, _ = grounded_answer_from_context(question, (question_payloads[0].get("context") or "") if question_payloads else "", docs)
-        failure_message = format_answer_section(question=question, answer_text=fallback_answer_text or RETRIEVAL_EMPTY_MESSAGE, source_lines=format_answer_source_lines(docs, "").splitlines(), index=1, total_questions=1)
+        fallback_answer_text = normalized_response_answer(fallback_answer_text or RETRIEVAL_EMPTY_MESSAGE)
+        failure_source_lines = (
+            format_answer_source_lines(docs, fallback_answer_text).splitlines()
+            if fallback_answer_text != NOT_FOUND_IN_DOCUMENT_MESSAGE
+            else []
+        )
+        failure_message = format_answer_section(
+            question=question,
+            answer_text=fallback_answer_text,
+            source_lines=failure_source_lines,
+            index=1,
+            total_questions=1,
+        )
+        _log_final_answer(
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            question=question,
+            answer_text=failure_message,
+            source="llm_unavailable",
+        )
         save_chat_history_safely(db, current_user.id, question, failure_message, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
         log_total_query_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, request_started=request_started, result="llm-unavailable")
         return _message_response(failure_message, use_sse=sse_requested, headers=headers, status="generating", status_message="Generating answer...", answer_payload=build_frontend_answer_payload(failure_message, docs))
@@ -574,25 +776,51 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
     log_source_resolve_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, elapsed_ms=total_source_elapsed_ms, question_count=len(question_payloads))
 
     current_document_ids = _retrieved_document_ids(docs)
-    full_cache_key = build_answer_cache_key(
+    current_chunk_ids = _retrieved_chunk_ids(docs)
+    answer_cache_bypassed = should_bypass_cache_for_question(question)
+    _log_final_context(current_user=current_user, user_role=user_role, scope=scope, document_id=document_id, documents=docs)
+    log_event(
+        "final_doc_ids_used",
         user_id=current_user.id,
-        user_role=user_role,
-        question=question,
+        role=user_role,
         scope=scope,
         document_id=document_id,
-        version=ANSWER_CACHE_VERSION,
         document_ids=current_document_ids,
     )
-    cached_full_answer = _get_answer_cache_entry(
-        full_cache_key,
-        current_user=current_user,
-        user_role=user_role,
-        scope=scope,
-        document_id=document_id,
-        cache_kind="full_answer",
-        current_document_ids=current_document_ids,
-        current_retrieved_chunks=len(docs),
-    )
+    if answer_cache_bypassed:
+        log_event(
+            "answer_cache_bypassed",
+            user_id=current_user.id,
+            role=user_role,
+            scope=scope,
+            document_id=document_id,
+            reason="interrogative_question",
+            question=question[:200],
+        )
+        full_cache_key = ""
+        cached_full_answer = None
+    else:
+        full_cache_key = build_answer_cache_key(
+            user_id=current_user.id,
+            user_role=user_role,
+            question=question,
+            scope=scope,
+            document_id=document_id,
+            version=ANSWER_CACHE_VERSION,
+            document_ids=current_document_ids,
+            chunk_ids=current_chunk_ids,
+        )
+        cached_full_answer = _get_answer_cache_entry(
+            full_cache_key,
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            cache_kind="full_answer",
+            current_document_ids=current_document_ids,
+            current_chunk_ids=current_chunk_ids,
+            current_retrieved_chunks=len(docs),
+        )
     if cached_full_answer:
         log_event(
             "PIPELINE_CHECKPOINT",
@@ -605,14 +833,35 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             cache_kind="full_answer",
         )
         cached_full_answer_text = str(cached_full_answer.get("answer") or "").strip()
+        _log_final_answer(
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            question=question,
+            answer_text=cached_full_answer_text,
+            source="answer_cache",
+        )
         save_chat_history_safely(db, current_user.id, question, cached_full_answer_text, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
         log_total_query_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, request_started=request_started, result="cache-hit")
         if sse_requested:
             def cached_stream():
+                streamed_chunks = []
                 yield status_event("generating", "Generating answer...")
                 for token in stream_text_tokens(cached_full_answer_text):
+                    streamed_chunks.append(token)
                     yield token_event(token)
                 yield status_event("verifying", "Verifying sources...")
+                log_event(
+                    "streamed_chunks_sequence",
+                    user_id=current_user.id,
+                    role=user_role,
+                    scope=scope,
+                    document_id=document_id,
+                    source="answer_cache",
+                    chunks=streamed_chunks,
+                    final_text=_debug_text(cached_full_answer_text),
+                )
                 yield complete_event(answer_payload=build_frontend_answer_payload(cached_full_answer_text, docs))
 
             return streaming_response(cached_stream(), headers, use_sse=True)
@@ -620,8 +869,9 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
 
     def stream():
         rendered_parts = []
+        streamed_chunks = []
         total_llm_elapsed_ms = 0.0
-        full_response_cache_allowed = answer_cache_allowed
+        full_response_cache_allowed = answer_cache_allowed and not answer_cache_bypassed
         try:
             if sse_requested:
                 yield status_event("searching", "Searching documents...")
@@ -629,59 +879,137 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
                 yield status_event("generating", "Generating answer...")
 
             for index, payload in enumerate(question_payloads, start=1):
+                question_docs = list(payload.get("docs") or docs)
+                question_document_ids = [item for item in list(payload.get("document_ids") or []) if item] or current_document_ids
+                question_chunk_ids = [item for item in list(payload.get("chunk_ids") or []) if item] or current_chunk_ids
                 if rendered_parts:
                     separator = "\n\n"
                     rendered_parts.append(separator)
+                    streamed_chunks.append(separator)
                     yield token_event(separator) if sse_requested else separator
 
-                section_cache_key = build_answer_cache_key(
-                    user_id=current_user.id,
-                    user_role=user_role,
-                    question=payload["question"],
-                    scope=scope,
-                    document_id=document_id,
-                    version=ANSWER_CACHE_VERSION,
-                    document_ids=current_document_ids,
-                )
-                cached_section_entry = _get_answer_cache_entry(
-                    section_cache_key,
-                    current_user=current_user,
-                    user_role=user_role,
-                    scope=scope,
-                    document_id=document_id,
-                    cache_kind="section_answer",
-                    current_document_ids=current_document_ids,
-                    current_retrieved_chunks=len(docs),
-                )
+                if answer_cache_bypassed:
+                    section_cache_key = ""
+                    cached_section_entry = None
+                else:
+                    section_cache_key = build_answer_cache_key(
+                        user_id=current_user.id,
+                        user_role=user_role,
+                        question=payload["question"],
+                        scope=scope,
+                        document_id=document_id,
+                        version=ANSWER_CACHE_VERSION,
+                        document_ids=question_document_ids,
+                        chunk_ids=question_chunk_ids,
+                    )
+                    cached_section_entry = _get_answer_cache_entry(
+                        section_cache_key,
+                        current_user=current_user,
+                        user_role=user_role,
+                        scope=scope,
+                        document_id=document_id,
+                        cache_kind="section_answer",
+                        current_document_ids=question_document_ids,
+                        current_chunk_ids=question_chunk_ids,
+                        current_retrieved_chunks=len(question_docs),
+                    )
                 if cached_section_entry:
                     cached_section_body = str(cached_section_entry.get("answer") or "").strip()
                     rendered_parts.append(cached_section_body)
                     for token in stream_text_tokens(cached_section_body):
+                        streamed_chunks.append(token)
                         yield token_event(token) if sse_requested else token
                     continue
 
                 if not context_has_meaningful_text(payload.get("context") or ""):
-                    grounded_section_answer, _ = grounded_answer_from_context(payload["question"], payload.get("context") or "", docs)
-                    section_body = format_answer_section(question=payload["question"], answer_text=grounded_section_answer or RETRIEVAL_EMPTY_MESSAGE, source_lines=[], index=index, total_questions=len(question_payloads))
+                    grounded_section_answer, _ = grounded_answer_from_context(payload["question"], payload.get("context") or "", question_docs)
+                    grounded_section_answer = normalized_response_answer(grounded_section_answer or RETRIEVAL_EMPTY_MESSAGE)
+                    grounded_source_lines = (
+                        format_answer_source_lines(question_docs, grounded_section_answer).splitlines()
+                        if grounded_section_answer != NOT_FOUND_IN_DOCUMENT_MESSAGE
+                        else []
+                    )
+                    section_body = format_answer_section(
+                        question=payload["question"],
+                        answer_text=grounded_section_answer,
+                        source_lines=grounded_source_lines,
+                        index=index,
+                        total_questions=len(question_payloads),
+                    )
                     section_answer_reason = "context-grounded-fallback"
                     section_answer_source = "chunk_fallback"
                 else:
-                    prompt_text = format_answer_prompt(context=payload["context"], question=payload["question"])
+                    llm_input = build_llm_input_audit(
+                        payload["question"],
+                        question_docs,
+                        fallback_context=payload.get("context") or "",
+                    )
+                    llm_docs = list(llm_input.documents or question_docs)
+                    llm_source_lines = format_answer_source_lines(llm_docs, "").splitlines() if llm_docs else list(payload.get("source_lines") or [])
+                    prompt_text = format_answer_prompt(context=llm_input.context, question=payload["question"])
+                    _debug_stage_log(
+                        "ASK_BEFORE_LLM",
+                        current_user=current_user,
+                        question=payload["question"],
+                        scope=scope,
+                        document_id=document_id,
+                        retrieved_chunks=len(question_docs),
+                        llm_chunks=len(llm_input.chunks),
+                        context_chars=len(llm_input.context or ""),
+                        estimated_tokens=llm_input.estimated_tokens,
+                    )
+                    log_event(
+                        "final_prompt_sent_to_llm",
+                        user_id=current_user.id,
+                        role=user_role,
+                        scope=scope,
+                        document_id=document_id,
+                        question=payload["question"][:200],
+                        prompt=_debug_text(prompt_text),
+                        context_chars=len(llm_input.context or ""),
+                        chunk_count=len(llm_input.chunks),
+                        estimated_tokens=llm_input.estimated_tokens,
+                        total_context_length=llm_input.total_chars,
+                        context_trimmed=llm_input.trimmed,
+                        chunks=[
+                            {
+                                "document_id": str(chunk.get("document_id") or ""),
+                                "document_name": str(chunk.get("document_name") or ""),
+                                "page": chunk.get("page"),
+                                "score": chunk.get("score"),
+                                "length": len(str(chunk.get("text") or "")),
+                            }
+                            for chunk in llm_input.chunks
+                        ],
+                    )
                     llm_result = generate_llm_answer(llm, prompt_text, timeout_seconds=rag_config.LLM_TIMEOUT_SECONDS)
+                    log_event(
+                        "llm_raw_output",
+                        user_id=current_user.id,
+                        role=user_role,
+                        scope=scope,
+                        document_id=document_id,
+                        question=payload["question"][:200],
+                        raw_output=_debug_text(llm_result.text),
+                        elapsed_ms=llm_result.elapsed_ms,
+                        timed_out=llm_result.timed_out,
+                        error=str(llm_result.error or ""),
+                        usage_metadata=llm_result.usage_metadata or {},
+                    )
                     total_llm_elapsed_ms += llm_result.elapsed_ms
                     section_body, section_answer_reason, section_answer_source = finalize_question_body(
                         llm_result.text,
-                        docs,
+                        llm_docs,
                         payload["question"],
-                        payload["context"],
+                        llm_input.context,
                         index=index,
                         total_questions=len(question_payloads),
-                        source_lines=payload.get("source_lines") or [],
+                        source_lines=llm_source_lines,
                         timed_out=llm_result.timed_out,
                         llm_error=llm_result.error,
                     )
 
-                if not _set_answer_cache(
+                if not answer_cache_bypassed and not _set_answer_cache(
                     section_cache_key,
                     section_body,
                     current_user=current_user,
@@ -690,7 +1018,7 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
                     document_id=document_id,
                     cache_kind="section_answer",
                     cache_allowed=answer_cache_allowed,
-                    docs=docs,
+                    docs=question_docs,
                     sources=sources,
                     retrieval_diagnostics=retrieval_diagnostics,
                     answer_reason=section_answer_reason,
@@ -699,23 +1027,44 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
                     full_response_cache_allowed = False
                 rendered_parts.append(section_body)
                 for token in stream_text_tokens(section_body):
+                    streamed_chunks.append(token)
                     yield token_event(token) if sse_requested else token
 
             final_streamed_text = "".join(rendered_parts).strip()
-            _set_answer_cache(
-                full_cache_key,
-                final_streamed_text,
+            log_event(
+                "streamed_chunks_sequence",
+                user_id=current_user.id,
+                role=user_role,
+                scope=scope,
+                document_id=document_id,
+                source="llm",
+                chunks=streamed_chunks,
+                final_text=_debug_text(final_streamed_text),
+            )
+            if not answer_cache_bypassed:
+                _set_answer_cache(
+                    full_cache_key,
+                    final_streamed_text,
+                    current_user=current_user,
+                    user_role=user_role,
+                    scope=scope,
+                    document_id=document_id,
+                    cache_kind="full_answer",
+                    cache_allowed=full_response_cache_allowed,
+                    docs=docs,
+                    sources=sources,
+                    retrieval_diagnostics=retrieval_diagnostics,
+                    answer_reason="" if full_response_cache_allowed else "full_response_not_grounded",
+                    answer_source="multi_section_grounded" if full_response_cache_allowed else "cache_blocked",
+                )
+            _log_final_answer(
                 current_user=current_user,
                 user_role=user_role,
                 scope=scope,
                 document_id=document_id,
-                cache_kind="full_answer",
-                cache_allowed=full_response_cache_allowed,
-                docs=docs,
-                sources=sources,
-                retrieval_diagnostics=retrieval_diagnostics,
-                answer_reason="" if full_response_cache_allowed else "full_response_not_grounded",
-                answer_source="multi_section_grounded" if full_response_cache_allowed else "cache_blocked",
+                question=question,
+                answer_text=final_streamed_text,
+                source="llm",
             )
             save_chat_history_safely(db, current_user.id, question, final_streamed_text, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
             log_llm_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, elapsed_ms=round(total_llm_elapsed_ms, 2), answer_chars=len(final_streamed_text))
@@ -737,7 +1086,25 @@ def handle_ask_request(data: Query, request: Request, current_user: User, db: Se
             partial_answer = "".join(rendered_parts).strip()
             fallback_source_lines = list((question_payloads[0].get("source_lines") or []) if question_payloads else [])
             fallback_answer_text, _ = grounded_answer_from_context(question, (question_payloads[0].get("context") or "") if question_payloads else "", docs)
-            failure_message = partial_answer or format_answer_section(question=question, answer_text=fallback_answer_text or RETRIEVAL_EMPTY_MESSAGE, source_lines=fallback_source_lines, index=1, total_questions=1)
+            fallback_answer_text = normalized_response_answer(fallback_answer_text or RETRIEVAL_EMPTY_MESSAGE)
+            if fallback_answer_text == NOT_FOUND_IN_DOCUMENT_MESSAGE:
+                fallback_source_lines = []
+            failure_message = partial_answer or format_answer_section(
+                question=question,
+                answer_text=fallback_answer_text,
+                source_lines=fallback_source_lines,
+                index=1,
+                total_questions=1,
+            )
+            _log_final_answer(
+                current_user=current_user,
+                user_role=user_role,
+                scope=scope,
+                document_id=document_id,
+                question=question,
+                answer_text=failure_message,
+                source="llm_failure",
+            )
             save_chat_history_safely(db, current_user.id, question, failure_message, details, conversation_id=data.conversation_id, conversation_title=data.conversation_title)
             log_total_query_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, request_started=request_started, result="llm-failure")
             if sse_requested:
@@ -787,30 +1154,37 @@ def handle_sources_request(data: Query, current_user: User, db: Session):
     )
     cached_query_docs = list((cached_query_payload or {}).get("docs") or [])
     cached_query_document_ids = _retrieved_document_ids(cached_query_docs) if cached_query_docs else None
-    full_cache_key = build_answer_cache_key(
-        user_id=current_user.id,
-        user_role=user_role,
-        question=question,
-        scope=scope,
-        document_id=document_id,
-        version=ANSWER_CACHE_VERSION,
-        document_ids=cached_query_document_ids or [],
-    )
-    cached_sources_entry = _get_answer_cache_entry(
-        full_cache_key,
-        current_user=current_user,
-        user_role=user_role,
-        scope=scope,
-        document_id=document_id,
-        cache_kind="sources_response",
-        current_document_ids=cached_query_document_ids,
-        current_retrieved_chunks=len(cached_query_docs) if cached_query_docs else None,
-    )
+    cached_query_chunk_ids = _retrieved_chunk_ids(cached_query_docs) if cached_query_docs else None
+    if should_bypass_cache_for_question(question):
+        cached_sources_entry = None
+    else:
+        full_cache_key = build_answer_cache_key(
+            user_id=current_user.id,
+            user_role=user_role,
+            question=question,
+            scope=scope,
+            document_id=document_id,
+            version=ANSWER_CACHE_VERSION,
+            document_ids=cached_query_document_ids or [],
+            chunk_ids=cached_query_chunk_ids or [],
+        )
+        cached_sources_entry = _get_answer_cache_entry(
+            full_cache_key,
+            current_user=current_user,
+            user_role=user_role,
+            scope=scope,
+            document_id=document_id,
+            cache_kind="sources_response",
+            current_document_ids=cached_query_document_ids,
+            current_chunk_ids=cached_query_chunk_ids,
+            current_retrieved_chunks=len(cached_query_docs) if cached_query_docs else None,
+        )
     if cached_sources_entry:
         return _cached_sources_response(cached_sources_entry, cached_query_payload)
 
     if cached_query_payload is not None:
         cached_details = cached_query_payload.get("details") or document_details(None, db=None)
+        cached_page_number = cached_details["page_number"]
         _log_cache_event(
             "cache_hit",
             current_user=current_user,
@@ -823,9 +1197,13 @@ def handle_sources_request(data: Query, current_user: User, db: Session):
         )
         return {
             "sources": list(cached_query_payload.get("sources") or []),
+            "source": {
+                "document_name": cached_details["document_name"] or "",
+                "page": cached_page_number,
+            } if cached_details["document_name"] and cached_page_number is not None else None,
             "document_name": cached_details["document_name"],
-            "document_id": cached_details["document_id"],
-            "page_number": cached_details["page_number"],
+            "document_id": "",
+            "page_number": cached_page_number,
             "highlighted_pdf_path": cached_details["highlighted_pdf_path"],
             "highlight_boxes": cached_details["highlight_boxes"],
             "source_link": cached_details["source_link"],
@@ -851,11 +1229,16 @@ def handle_sources_request(data: Query, current_user: User, db: Session):
         raise
 
     log_source_resolve_time(user_id=current_user.id, role=user_role, scope=scope, document_id=document_id, elapsed_ms=round((time.perf_counter() - source_started) * 1000, 2), question_count=max(1, len(split_questions(question) or [])))
+    page_number = details["page_number"]
     return {
         "sources": sources,
+        "source": {
+            "document_name": details["document_name"] or "",
+            "page": page_number,
+        } if details["document_name"] and page_number is not None else None,
         "document_name": details["document_name"],
-        "document_id": details["document_id"],
-        "page_number": details["page_number"],
+        "document_id": "",
+        "page_number": page_number,
         "highlighted_pdf_path": details["highlighted_pdf_path"],
         "highlight_boxes": details["highlight_boxes"],
         "source_link": details["source_link"],

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +15,7 @@ from backend.db import get_db
 from backend.models import Role, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 security = HTTPBearer(auto_error=False)
 
@@ -156,16 +158,36 @@ def get_current_user(
     db: Session = Depends(get_db),
 ):
     if not credentials:
+        logger.warning("Auth rejected: missing Authorization header")
         raise HTTPException(401, "Auth required")
 
-    payload = read_token(credentials.credentials)
-    username = payload.get("username")
+    if str(credentials.scheme or "").strip().lower() != "bearer":
+        logger.warning("Auth rejected: invalid authorization scheme '%s'", credentials.scheme)
+        raise HTTPException(401, "Invalid authorization scheme")
+
+    token = str(credentials.credentials or "").strip()
+    if not token:
+        logger.warning("Auth rejected: empty bearer token")
+        raise HTTPException(401, "Auth required")
+
+    try:
+        payload = read_token(token)
+    except HTTPException as exc:
+        logger.warning("Auth rejected: %s", exc.detail)
+        raise
+
+    username = str(payload.get("username") or "").strip()
+    if not username:
+        logger.warning("Auth rejected: token missing username")
+        raise HTTPException(401, "Invalid token")
 
     user = db.query(User).filter(User.username == username).first()
 
     if not user:
+        logger.warning("Auth rejected: user '%s' not found", username)
         raise HTTPException(401, "User not found")
 
+    logger.info("Auth accepted for user_id=%s username=%s", user.id, user.username)
     return user
 
 

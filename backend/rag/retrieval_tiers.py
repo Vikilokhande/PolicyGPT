@@ -2,6 +2,7 @@ from fastapi import HTTPException
 
 from backend.config import config
 from .filters import tier_filter_payload, tier_matches_chunk
+from .hybrid_retrieval import build_retry_queries, fuse_retrieval_candidates, retrieve_bm25_candidates
 from .logging_utils import log_event, log_pipeline_trace
 from .ranking import (
     best_entry_similarity,
@@ -14,10 +15,12 @@ from .ranking import (
 )
 from .query_processing import build_query_profile
 from .retrieval_base import query_vector_store, snapshot_tier_candidates
+from .scoring import raw_score_relevance
 from .vector_store import (
     _run_with_timeout,
     extract_filter_keys,
     extract_filter_types,
+    get_active_document_ids_snapshot,
     get_retrieval_vector_db,
     is_vector_id_lookup_error,
 )
@@ -186,6 +189,23 @@ def vector_tier_candidates(
         )
         raise RuntimeError("Vector DB is not initialized")
 
+    lexical_future = config.QUERY_TIMEOUT_EXECUTOR.submit(
+        retrieve_bm25_candidates,
+        question,
+        normalized_tenant_id,
+        scope,
+        normalized_document_id,
+        user_id,
+        limit=config.HYBRID_LEXICAL_LIMIT,
+    )
+
+    def _needs_retry(candidate_group) -> bool:
+        candidate_list = list(candidate_group or [])
+        if len(candidate_list) < config.HYBRID_MIN_STRONG_RESULTS:
+            return True
+        best_score = max((raw_score_relevance(score) for _document, score in candidate_list), default=0.0)
+        return best_score < config.MIN_VECTOR_SIMILARITY
+
     query_filter = filter_payload
     if config.VECTOR_FILTERS_BROKEN and filter_payload:
         log_event(
@@ -300,6 +320,50 @@ def vector_tier_candidates(
             detail=str(exc),
         )
 
+    if raw_candidates and not filter_failed and _needs_retry(raw_candidates):
+        for retry_query in build_retry_queries(question):
+            try:
+                retry_candidates = _run_with_timeout(
+                    f"{tier}_vector_search_retry",
+                    config.VECTOR_SEARCH_TIMEOUT_SECONDS,
+                    query_vector_store,
+                    vector_db,
+                    retry_query,
+                    k=config.RETRIEVAL_FALLBACK_TOP_K,
+                    filter_payload=query_filter,
+                )
+            except Exception as retry_exc:
+                log_event(
+                    "RETRIEVAL_QUERY_RETRY_FAILED",
+                    question=question[:200],
+                    retry_query=retry_query[:200],
+                    scope=scope,
+                    document_id=normalized_document_id,
+                    user_id=user_id,
+                    tier=tier,
+                    detail=str(retry_exc),
+                )
+                continue
+
+            if not retry_candidates:
+                continue
+
+            raw_candidates = list(raw_candidates) + list(retry_candidates)
+            retrieval_mode = f"{retrieval_mode}-expanded-query"
+            log_event(
+                "RETRIEVAL_QUERY_RETRY_USED",
+                question=question[:200],
+                retry_query=retry_query[:200],
+                scope=scope,
+                document_id=normalized_document_id,
+                user_id=user_id,
+                tier=tier,
+                added_candidates=len(retry_candidates),
+                top_k=config.RETRIEVAL_FALLBACK_TOP_K,
+            )
+            if not _needs_retry(raw_candidates):
+                break
+
     if filter_payload and not filter_failed:
         config.VECTOR_FILTERS_BROKEN = False
 
@@ -307,7 +371,7 @@ def vector_tier_candidates(
         fallback_triggered = True
         log_event(
             "FILTER_STATUS",
-            status="retry_unfiltered",
+            status="retry_scoped_lexical",
             requested_k=config.TOP_K_CANDIDATES,
             detail=fallback_reason or "filtered-search-failed",
             filter_payload=filter_payload,
@@ -317,31 +381,8 @@ def vector_tier_candidates(
             mode=scope,
             fallback_triggered=True,
         )
-        try:
-            raw_candidates = _run_with_timeout(
-                f"{tier}_vector_search_unfiltered_fallback",
-                config.VECTOR_SEARCH_TIMEOUT_SECONDS,
-                query_vector_store,
-                vector_db,
-                question,
-                k=config.TOP_K_CANDIDATES,
-                allow_unfiltered=True,
-            )
-            retrieval_mode = "vector-unfiltered-fallback"
-            filter_retry_used = True
-        except Exception as fallback_exc:
-            raw_candidates = []
-            retrieval_mode = "vector-unfiltered-fallback-error"
-            log_event(
-                "FILTER_STATUS",
-                status="retry_unfiltered_failed",
-                requested_k=config.TOP_K_CANDIDATES,
-                detail=str(fallback_exc),
-                filter_payload=filter_payload,
-                tier=tier,
-                mode=scope,
-                fallback_triggered=True,
-            )
+        raw_candidates = []
+        retrieval_mode = "vector-filtered-scoped-lexical-fallback"
 
     if filter_payload and not raw_candidates:
         # FIX: NEVER fall back to an unfiltered (global) search when filter returns empty.
@@ -547,12 +588,36 @@ def vector_tier_candidates(
         tier=tier,
         candidates=candidate_debug_payload(filtered_candidates),
     )
-    ranked_entries = scored_candidate_entries(question, filtered_candidates, strict_scope=strict_scope)
+    try:
+        lexical_candidates = lexical_future.result(timeout=config.LEXICAL_FALLBACK_TIMEOUT_SECONDS)
+    except Exception as lexical_exc:
+        lexical_candidates = []
+        log_event(
+            "LEXICAL_RETRIEVAL_FAILED",
+            question=question[:200],
+            scope=scope,
+            document_id=normalized_document_id,
+            user_id=user_id,
+            tier=tier,
+            detail=str(lexical_exc),
+        )
+
+    hybrid_candidates = fuse_retrieval_candidates(
+        question,
+        filtered_candidates,
+        lexical_candidates,
+        limit=config.RETRIEVAL_FALLBACK_TOP_K,
+    ) if (filtered_candidates or lexical_candidates) else []
+    ranked_entries = scored_candidate_entries(
+        question,
+        hybrid_candidates or filtered_candidates,
+        strict_scope=strict_scope,
+    )
 
     if not ranked_entries and filtered_candidates:
         profile = build_query_profile(question)
         fallback_entries = []
-        for document, raw_score in filtered_candidates:
+        for document, raw_score in hybrid_candidates or filtered_candidates:
             entry = build_candidate_entry(profile, document, raw_score)
             if entry is not None:
                 fallback_entries.append(entry)
@@ -572,19 +637,19 @@ def vector_tier_candidates(
         if ranked_entries:
             retrieval_mode = "snapshot-fallback"
 
-    if filtered_candidates and not ranked_entries:
+    if (hybrid_candidates or filtered_candidates) and not ranked_entries:
         profile = build_query_profile(question)
         fallback_entries = []
-        for document, raw_score in filtered_candidates:
+        for document, raw_score in hybrid_candidates or filtered_candidates:
             entry = build_candidate_entry(profile, document, raw_score)
             if entry is not None:
                 fallback_entries.append(entry)
         fallback_entries = filter_relevant_entries(fallback_entries)
         ranked_entries = select_ranked_candidates(fallback_entries, profile=profile)
-    if filtered_candidates and not ranked_entries:
+    if (hybrid_candidates or filtered_candidates) and not ranked_entries:
         profile = build_query_profile(question)
         safety_entries = []
-        for document, raw_score in filtered_candidates:
+        for document, raw_score in hybrid_candidates or filtered_candidates:
             entry = build_candidate_entry(profile, document, raw_score)
             if entry is not None:
                 safety_entries.append(entry)
@@ -592,11 +657,11 @@ def vector_tier_candidates(
             ranked_entries = select_ranked_candidates(safety_entries, profile=profile)
             if ranked_entries:
                 retrieval_mode = f"{retrieval_mode}-safety-fallback"
-    if filtered_candidates and not ranked_entries:
+    if (hybrid_candidates or filtered_candidates) and not ranked_entries:
         log_event(
             "RETRIEVAL_PIPELINE_STAGE",
             stage_name="ranking_empty",
-            input_count=len(filtered_candidates),
+            input_count=len(hybrid_candidates or filtered_candidates),
             output_count=0,
             removed_reason="hard_relevance_filter",
             question=question[:200],
@@ -629,7 +694,7 @@ def vector_tier_candidates(
             fallback_triggered=fallback_triggered,
             retrieval_mode=retrieval_mode,
         )
-        return list(filtered_candidates)[:3]
+        return []
 
     log_tier_vector_count(
         tier_vector_event_name(tier),

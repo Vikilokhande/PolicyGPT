@@ -6,6 +6,49 @@ import API, {
 
 const ASK_TIMEOUT_MS = 180000;
 
+function createRequestController(timeoutMs, externalSignal) {
+  const controller = new AbortController();
+  const cleanupTasks = [];
+  const timeoutId = window.setTimeout(() => {
+    if (!controller.signal.aborted) {
+      controller.abort(new DOMException("Request timed out.", "TimeoutError"));
+    }
+  }, timeoutMs);
+
+  cleanupTasks.push(() => window.clearTimeout(timeoutId));
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      const handleAbort = () => {
+        if (!controller.signal.aborted) {
+          controller.abort(externalSignal.reason);
+        }
+      };
+
+      externalSignal.addEventListener("abort", handleAbort, { once: true });
+      cleanupTasks.push(() => {
+        externalSignal.removeEventListener("abort", handleAbort);
+      });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup() {
+      cleanupTasks.forEach((task) => task());
+    },
+  };
+}
+
+function createAbortError(message, reason) {
+  const error = new Error(message);
+  error.name = "AbortError";
+  error.reason = reason;
+  return error;
+}
+
 function parseSseEvent(block) {
   const lines = block.split("\n");
   let event = "message";
@@ -80,7 +123,14 @@ function parseQueryMetadata(response) {
   };
 }
 
-export async function askPolicyQuestion(question, token, onChunk, onMetadata, onEvent) {
+export async function askPolicyQuestion(
+  question,
+  token,
+  onChunk,
+  onMetadata,
+  onEvent,
+  requestOptions = {}
+) {
   const payload =
     typeof question === "string"
       ? { question }
@@ -88,14 +138,15 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
           question: question?.question || "",
           scope: question?.scope || "all",
           mode: question?.mode || "",
+          role: question?.role || "",
           document_id: question?.documentId || question?.document_id || "",
           conversation_id: question?.conversationId || question?.conversation_id || "",
           conversation_title: question?.conversationTitle || question?.conversation_title || "",
           user_id: question?.userId || question?.user_id || "",
         };
 
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
+  const timeoutMs = Number(requestOptions?.timeoutMs || ASK_TIMEOUT_MS);
+  const requestController = createRequestController(timeoutMs, requestOptions?.signal);
   let response;
 
   try {
@@ -107,11 +158,25 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
         ...getAuthHeaders(token),
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
+      keepalive: requestOptions?.keepalive ?? false,
+      priority: requestOptions?.priority || "auto",
+      signal: requestController.signal,
     });
   } catch (error) {
-    if (error?.name === "AbortError") {
-      throw new Error("The assistant request timed out while waiting for the backend.");
+    requestController.cleanup();
+
+    if (error?.name === "AbortError" || requestController.signal.aborted) {
+      if (requestOptions?.signal?.aborted) {
+        throw createAbortError(
+          "The assistant request was interrupted.",
+          requestOptions.signal.reason
+        );
+      }
+
+      throw createAbortError(
+        "The assistant request timed out while waiting for the backend.",
+        requestController.signal.reason
+      );
     }
 
     if (error instanceof TypeError || /failed to fetch/i.test(error?.message || "")) {
@@ -121,10 +186,9 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
     }
 
     throw new Error(error?.message || "Unable to connect to the policy assistant.");
-  } finally {
-    window.clearTimeout(timeoutId);
   }
 
+  try {
   let detail = "Unable to connect to the policy assistant.";
 
   if (!response.ok) {
@@ -184,12 +248,13 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
           }
 
           if (eventType === "token") {
-            fullText += payloadData.token || "";
+            const nextChunk = payloadData.chunk ?? payloadData.token ?? "";
+            fullText += nextChunk;
             onChunk(fullText);
             continue;
           }
 
-          if (eventType === "complete") {
+          if (eventType === "complete" || payloadData.done) {
             onEvent?.(payloadData);
             streamFinished = true;
             await reader.cancel().catch(() => {});
@@ -213,8 +278,18 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
         }
       }
     } catch (error) {
-      if (error?.name === "AbortError") {
-        throw new Error("The assistant response timed out while streaming from the backend.");
+      if (error?.name === "AbortError" || requestOptions?.signal?.aborted) {
+        if (requestOptions?.signal?.aborted) {
+          throw createAbortError(
+            "The assistant response was interrupted.",
+            requestOptions.signal.reason
+          );
+        }
+
+        throw createAbortError(
+          "The assistant response timed out while streaming from the backend.",
+          requestController.signal.reason
+        );
       }
 
       throw new Error(
@@ -230,6 +305,7 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
       throw terminalError;
     }
 
+    console.debug("frontend_final_render", { answer: fullText });
     return fullText;
   }
 
@@ -245,8 +321,18 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
       onChunk(fullText);
     }
   } catch (error) {
-    if (error?.name === "AbortError") {
-      throw new Error("The assistant response timed out while streaming from the backend.");
+    if (error?.name === "AbortError" || requestOptions?.signal?.aborted) {
+      if (requestOptions?.signal?.aborted) {
+        throw createAbortError(
+          "The assistant response was interrupted.",
+          requestOptions.signal.reason
+        );
+      }
+
+      throw createAbortError(
+        "The assistant response timed out while streaming from the backend.",
+        requestController.signal.reason
+      );
     }
 
     throw new Error(
@@ -258,7 +344,11 @@ export async function askPolicyQuestion(question, token, onChunk, onMetadata, on
 
   refreshSourcesInBackground(payload, token, onMetadata);
 
+  console.debug("frontend_final_render", { answer: fullText });
   return fullText;
+  } finally {
+    requestController.cleanup();
+  }
 }
 
 export async function getPolicySources(question, token) {
