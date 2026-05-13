@@ -98,6 +98,50 @@ def cached_normalize_text(value: str) -> str:
     return normalize_text(value)
 
 
+@lru_cache(maxsize=8192)
+def canonical_term(value: str) -> str:
+    normalized = normalize_text(value)
+    if len(normalized) <= 4:
+        return normalized
+
+    if normalized.endswith("ies") and len(normalized) > 5:
+        return normalized[:-3] + "y"
+
+    suffix_trims = (
+        ("ations", 4),
+        ("ation", 3),
+        ("itions", 4),
+        ("ition", 3),
+        ("tions", 4),
+        ("tion", 3),
+        ("ments", 5),
+        ("ment", 4),
+        ("ingly", 5),
+        ("edly", 4),
+        ("ing", 3),
+        ("ed", 2),
+        ("es", 2),
+        ("s", 1),
+    )
+    for suffix, trim in suffix_trims:
+        if normalized.endswith(suffix) and len(normalized) - trim >= 4:
+            return normalized[:-trim]
+    return normalized
+
+
+def term_tokens(value: str, *, min_length: int = 4, stop_terms=None) -> set[str]:
+    normalized_stop_terms = {canonical_term(term) for term in set(stop_terms or ())}
+    tokens = set()
+    for token in re.findall(r"[a-z0-9]+", str(value or "").lower()):
+        if len(token) < min_length:
+            continue
+        canonical = canonical_term(token)
+        if len(canonical) < min_length or canonical in normalized_stop_terms:
+            continue
+        tokens.add(canonical)
+    return tokens
+
+
 def stable_text_hash(value: str) -> str:
     normalized_value = cached_normalize_text(value or "")
     if not normalized_value:

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AudioLines,
   BarChart3,
   Briefcase,
   ChevronLeft,
@@ -17,6 +18,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import ChatHistory from "../chat/ChatHistory";
 
 const iconMap = {
+  AudioLines,
   BarChart3,
   Briefcase,
   FileText,
@@ -30,7 +32,7 @@ const iconMap = {
 
 function SidebarItem({ item, collapsed }) {
   const Icon = iconMap[item.icon] || FileText;
-  const className = `sidebarLink ${collapsed ? "sidebarLinkCollapsed" : ""} ${item.danger ? "sidebarLinkDanger" : ""}`;
+  const className = `sidebarLink ${collapsed ? "sidebarLinkCollapsed" : ""} ${item.danger ? "sidebarLinkDanger" : ""} ${item.className || ""}`.trim();
 
   const inner = item.to ? (
     <NavLink

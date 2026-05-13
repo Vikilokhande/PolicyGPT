@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 import uuid
 from functools import lru_cache
 from typing import Iterable
@@ -29,6 +30,7 @@ from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 from backend.rag.logging_utils import log_event
 from backend.rag.qdrant_resilience import get_qdrant_resilience
+from backend.services.document_runtime_cache import get_cached_document_by_id
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +235,10 @@ def _resolved_visibility(payload: dict) -> str:
     return ""
 
 
+def _resolved_scope(document_type: str) -> str:
+    return "policy" if document_type == "policy" else "user_upload" if document_type == "user_upload" else ""
+
+
 # ─────────────────────────── base adapter ────────────────────────────────────
 
 class BaseVectorStoreAdapter:
@@ -312,44 +318,79 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
             k,
         )
 
+        embedding_started = time.perf_counter()
         query_embedding = list(_cached_query_embedding(question))
+        embedding_ms = round((time.perf_counter() - embedding_started) * 1000, 2)
+        search_started = time.perf_counter()
         hits = self._rs.search(
             query_embedding,
             k=k,
             query_filter=query_filter,
             document_id=applied_doc_id or "",
             allow_unfiltered=allow_unfiltered,
+            payload_fields=["document_id", "chunk_id", "page", "text"],
         )
+        vector_ms = round((time.perf_counter() - search_started) * 1000, 2)
 
         docs_and_scores: list[tuple[Document, float]] = []
         retrieved_doc_ids: list[str] = []
+        skipped_doc_ids: list[str] = []
+        requested_tenant_id = _extract_filter_match_value(filter_payload, "tenant_id")
 
         for hit in hits or []:
             payload = hit.payload or {}
             doc_id  = str(payload.get("document_id") or "").strip()
-            document_type = str(payload.get("document_type") or "").strip()
-            visibility = _resolved_visibility(payload)
+            cached_record = get_cached_document_by_id(doc_id) if doc_id else None
+            if cached_record is not None and not bool(getattr(cached_record, "retrievable", False)):
+                skipped_doc_ids.append(doc_id)
+                continue
+            document_type = str(
+                (getattr(cached_record, "document_type", "") if cached_record is not None else "")
+                or payload.get("document_type")
+                or ""
+            ).strip().lower()
+            visibility = (
+                "company"
+                if document_type == "policy"
+                else "private"
+                if document_type == "user_upload"
+                else _resolved_visibility(payload)
+            )
+            uploaded_by = str(getattr(cached_record, "uploaded_by", "") if cached_record is not None else "").strip()
+            source_name = str(
+                (getattr(cached_record, "original_filename", "") if cached_record is not None else "")
+                or payload.get("source_name")
+                or payload.get("title")
+                or payload.get("source")
+                or ""
+            ).strip()
+            source_value = str(
+                (getattr(cached_record, "filename", "") if cached_record is not None else "")
+                or payload.get("source")
+                or source_name
+                or ""
+            ).strip()
+            resolved_scope = _resolved_scope(document_type)
             retrieved_doc_ids.append(doc_id)
             metadata = {
                 "document_id":    doc_id,
-                "tenant_id":      str(payload.get("tenant_id") or ""),
+                "tenant_id":      str(requested_tenant_id or ""),
                 "page":           payload.get("page"),
                 "score":          hit.score,
-                "text":           payload.get("text"),
-                "user_id":        str(payload.get("user_id") or ""),
-                "uploaded_by":    str(payload.get("uploaded_by") or ""),
-                "access":         str(payload.get("access") or ""),
-                "source_name":    str(payload.get("source_name") or ""),
-                "source":         str(payload.get("source") or ""),
-                "title":          str(payload.get("title") or ""),
+                "user_id":        uploaded_by if document_type == "user_upload" else "",
+                "uploaded_by":    uploaded_by,
+                "access":         "employee",
+                "source_name":    source_name,
+                "source":         source_value,
+                "title":          source_name,
                 "chunk_id":       str(payload.get("chunk_id") or ""),
-                "scope":          str(payload.get("scope") or ""),
-                "document_scope": str(payload.get("document_scope") or ""),
+                "scope":          resolved_scope,
+                "document_scope": resolved_scope,
                 "document_type":  document_type,
                 "visibility":     visibility,
             }
             docs_and_scores.append(
-                (Document(page_content=str(payload.get("text") or ""), metadata=metadata), hit.score)
+                (Document(page_content=str(payload.get("text") or payload.get("content") or ""), metadata=metadata), hit.score)
             )
 
         log_event(
@@ -357,8 +398,11 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
             applied_document_id=applied_doc_id,
             retrieved_count=len(docs_and_scores),
             retrieved_document_ids=retrieved_doc_ids,
+            skipped_document_ids=skipped_doc_ids,
             fallback_triggered=bool(allow_unfiltered and not filter_payload),
             k=k,
+            embedding_ms=embedding_ms,
+            vector_ms=vector_ms,
         )
         return docs_and_scores
 
@@ -370,6 +414,7 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
         ids: list[str],
         document_id: str = "",
         batch_id: str = "",
+        wait: bool = False,
     ) -> list[str]:
         """
         Embed *documents* and upsert into Qdrant.
@@ -443,7 +488,7 @@ class QdrantVectorStoreAdapter(BaseVectorStoreAdapter):
             used_ids.append(pt_id)
 
         # 4. Upsert through resilience layer (batched, retried)
-        self._rs.upsert(points, document_id=document_id, batch_id=batch_id)
+        self._rs.upsert(points, document_id=document_id, batch_id=batch_id, wait=wait)
 
         log_event(
             "VECTOR_UPSERT_COMPLETE",

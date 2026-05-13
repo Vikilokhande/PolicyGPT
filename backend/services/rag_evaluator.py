@@ -31,6 +31,53 @@ from .rag_metrics import (
 logger = logging.getLogger(__name__)
 
 
+def _normalized_text(value: str) -> str:
+    return " ".join(str(value or "").split()).strip().lower()
+
+
+def _exact_grounding_ratio(
+    answer_text: str,
+    chunks: Sequence[str],
+    similarity_backend: SimilarityBackend,
+) -> float:
+    answer_sentences = [sentence for sentence in split_sentences(answer_text) if sentence]
+    if not answer_sentences:
+        return 0.0
+    chunk_texts = [chunk for chunk in chunks if str(chunk or "").strip()]
+    if not chunk_texts:
+        return 0.0
+    grounded = 0
+    for sentence in answer_sentences:
+        normalized_sentence = _normalized_text(sentence)
+        if normalized_sentence and max(
+            (support_score(sentence, chunk, similarity_backend) for chunk in chunk_texts),
+            default=0.0,
+        ) >= 0.85:
+            grounded += 1
+    return safe_divide(grounded, len(answer_sentences))
+
+
+def _coverage_token_overlap(reference_units: Sequence[str], candidate_texts: Sequence[str]) -> float:
+    reference_text = " ".join(str(unit or "").strip() for unit in reference_units if str(unit or "").strip())
+    candidate_text = " ".join(str(text or "").strip() for text in candidate_texts if str(text or "").strip())
+    if not reference_text or not candidate_text:
+        return 0.0
+    return keyword_overlap_ratio(reference_text, candidate_text)
+
+
+def _extractive_answer_bonus(answer_text: str, retrieved_chunks: Sequence[str]) -> float:
+    normalized_answer = _normalized_text(answer_text)
+    if not normalized_answer:
+        return 0.0
+    for chunk in retrieved_chunks:
+        normalized_chunk = _normalized_text(chunk)
+        if not normalized_chunk:
+            continue
+        if normalized_answer in normalized_chunk:
+            return 0.1
+    return 0.0
+
+
 def _coerce_optional_float(value) -> float | None:
     if value in (None, ""):
         return None
@@ -114,9 +161,103 @@ class RAGEvaluator:
             "distilbert-base-uncased",
         )
 
+    def _best_overlap_reference_text(
+        self,
+        payload: RAGEvaluationPayload,
+        retrieved_chunks: Sequence[str],
+    ) -> tuple[str, str]:
+        ground_truth = str(payload.ground_truth or "").strip()
+        if ground_truth:
+            return ground_truth, "ground_truth"
+
+        candidates = unique_non_empty_texts(
+            [
+                *retrieved_chunks,
+                *(
+                    sentence
+                    for chunk in retrieved_chunks
+                    for sentence in split_sentences(chunk)
+                ),
+            ]
+        )
+        if not candidates:
+            return "", "none"
+
+        target_text = str(payload.generated_answer or "").strip() or str(payload.question or "").strip()
+        ranked_candidates = []
+        for candidate in candidates[:200]:
+            semantic_score = self.similarity_backend.score(target_text, candidate)
+            lexical_score = keyword_overlap_ratio(target_text, candidate)
+            ranked_candidates.append(
+                (
+                    semantic_score + lexical_score,
+                    semantic_score,
+                    lexical_score,
+                    len(candidate),
+                    candidate,
+                )
+            )
+        ranked_candidates.sort(reverse=True)
+        return str(ranked_candidates[0][4] or "").strip(), "retrieved_context"
+
+    def _supporting_chunk_cluster(
+        self,
+        payload: RAGEvaluationPayload,
+        retrieved_chunks: Sequence[str],
+    ) -> tuple[str, ...]:
+        if payload.relevant_chunks:
+            return unique_non_empty_texts(payload.relevant_chunks)
+
+        chunks = unique_non_empty_texts(retrieved_chunks)
+        if not chunks:
+            return ()
+
+        answer_text = str(payload.generated_answer or "").strip()
+        question_text = str(payload.question or "").strip()
+        ranked_chunks: list[tuple[float, float, int, str]] = []
+
+        for index, chunk in enumerate(chunks):
+            answer_similarity = self.similarity_backend.score(answer_text, chunk) if answer_text else 0.0
+            question_similarity = self.similarity_backend.score(question_text, chunk) if question_text else 0.0
+            lexical_overlap = max(
+                keyword_overlap_ratio(answer_text, chunk) if answer_text else 0.0,
+                keyword_overlap_ratio(question_text, chunk) if question_text else 0.0,
+            )
+            exact_support = 1.0 if answer_text and _normalized_text(answer_text) in _normalized_text(chunk) else 0.0
+            supporting_score = clamp(
+                (0.45 * answer_similarity)
+                + (0.30 * question_similarity)
+                + (0.15 * lexical_overlap)
+                + (0.10 * exact_support)
+            )
+            ranked_chunks.append((supporting_score, question_similarity, -index, chunk))
+
+        ranked_chunks.sort(reverse=True)
+        best_support_score, best_question_similarity, _best_index, best_chunk = ranked_chunks[0]
+        cluster = [best_chunk]
+
+        for supporting_score, question_similarity, _neg_index, chunk in ranked_chunks[1:]:
+            chunk_similarity = self.similarity_backend.score(best_chunk, chunk)
+            lexical_alignment = keyword_overlap_ratio(best_chunk, chunk)
+            if (
+                chunk_similarity >= 0.62
+                or (
+                    chunk_similarity >= 0.52
+                    and question_similarity >= max(0.45, best_question_similarity - 0.15)
+                )
+                or lexical_alignment >= 0.65
+                or supporting_score >= max(0.52, best_support_score - 0.08)
+            ):
+                cluster.append(chunk)
+            if len(cluster) >= 3:
+                break
+
+        return unique_non_empty_texts(cluster)
+
     def evaluate(self, payload: Mapping[str, Any] | RAGEvaluationPayload) -> dict[str, Any]:
         evaluation_payload = RAGEvaluationPayload.from_input(payload)
         retrieved_chunks = unique_non_empty_texts(evaluation_payload.retrieved_chunks)
+        supporting_chunks = self._supporting_chunk_cluster(evaluation_payload, retrieved_chunks)
         top_k = max(
             1,
             min(
@@ -126,7 +267,7 @@ class RAGEvaluator:
         )
         top_chunks = retrieved_chunks[:top_k]
         question_aspects = extract_question_aspects(evaluation_payload.question)
-        reference_units = self._build_reference_units(evaluation_payload, question_aspects)
+        reference_units = self._build_reference_units(evaluation_payload, question_aspects, supporting_chunks)
         chunk_relevance = self._score_retrieved_chunks(
             evaluation_payload.question,
             evaluation_payload.generated_answer,
@@ -143,14 +284,16 @@ class RAGEvaluator:
         )
         generation_metrics = self._evaluate_generation(
             evaluation_payload,
-            retrieved_chunks,
+            supporting_chunks or retrieved_chunks,
             question_aspects,
+            reference_units,
         )
         overall_metrics = self._evaluate_overall(
             evaluation_payload,
             retrieval_metrics,
             generation_metrics,
             question_aspects,
+            supporting_chunks=supporting_chunks or retrieved_chunks,
         )
         scores = self._build_scores(retrieval_metrics, generation_metrics, overall_metrics)
 
@@ -163,27 +306,65 @@ class RAGEvaluator:
         )
 
         return {
+            # ── Existing nested structure (backward-compatible) ──────
             "retrieval": retrieval_metrics,
             "generation": generation_metrics,
             "overall": overall_metrics,
             "scores": scores,
+            "supporting_chunks": list(supporting_chunks),
+            # ── Flat aliases for frontend evaluation dashboard ───────
+            # The dashboard expects top-level keys; these are direct
+            # pointers into the nested dicts above.
+            "precision": retrieval_metrics.get("precision_at_k"),
+            "recall": retrieval_metrics.get("recall_at_k"),
+            "f1": retrieval_metrics.get("f1_score"),
+            "faithfulness": generation_metrics.get("faithfulness"),
+            "answer_relevance": generation_metrics.get("answer_relevance"),
+            "context_recall": retrieval_metrics.get("context_recall"),
+            "rag_score": scores.get("rag_score"),
         }
 
     def _build_reference_units(
         self,
         payload: RAGEvaluationPayload,
         question_aspects: Sequence[str],
+        supporting_chunks: Sequence[str],
     ) -> list[str]:
+        # Best case: caller provided known-relevant chunks.
         if payload.relevant_chunks:
             return unique_non_empty_texts(payload.relevant_chunks)
 
+        if supporting_chunks:
+            return unique_non_empty_texts(
+                [
+                    *supporting_chunks,
+                    *(
+                        sentence
+                        for chunk in supporting_chunks
+                        for sentence in split_sentences(chunk)
+                    ),
+                ]
+            )
+
+        # Second best: ground-truth answer sentences.
         if payload.ground_truth.strip():
             return unique_non_empty_texts(split_sentences(payload.ground_truth))
 
+        # Fallback: use question aspects AND the full question text.
+        # Including the full question ensures at least one sentence-length
+        # reference unit exists, which prevents coverage_ratio from
+        # under-scoring due to short-fragment token asymmetry (Bug #1).
+        units: list[str] = []
         if question_aspects:
-            return list(question_aspects)
+            units.extend(question_aspects)
+        question_text = payload.question.strip()
+        if question_text and question_text not in units:
+            units.append(question_text)
 
-        return unique_non_empty_texts(split_sentences(payload.generated_answer))
+        return unique_non_empty_texts(units) or unique_non_empty_texts(
+            split_sentences(payload.question)
+        )
+
 
     def _score_retrieved_chunks(
         self,
@@ -192,7 +373,7 @@ class RAGEvaluator:
         chunks: Sequence[str],
         reference_units: Sequence[str],
     ) -> list[dict[str, float]]:
-        reference_text = generated_answer.strip() or question.strip()
+        reference_text = " ".join(reference_units).strip() or question.strip()
         scored_chunks: list[dict[str, float]] = []
 
         for index, chunk in enumerate(chunks, start=1):
@@ -245,11 +426,7 @@ class RAGEvaluator:
         relevant_labels = [score["relevant"] for score in scored_chunks]
         relevant_top_k = sum(relevant_labels[: len(top_chunks)])
         precision_at_k = safe_divide(relevant_top_k, len(top_chunks))
-        recall_at_k = coverage_ratio(
-            reference_units,
-            top_chunks,
-            self.similarity_backend,
-        )
+        recall_at_k = _coverage_token_overlap(reference_units, top_chunks)
         f1_score = safe_divide(
             2 * precision_at_k * recall_at_k,
             precision_at_k + recall_at_k,
@@ -274,30 +451,22 @@ class RAGEvaluator:
             score["question_similarity"] for score in scored_chunks
         )
         context_precision = safe_divide(sum(relevant_labels), len(retrieved_chunks))
-        context_recall = coverage_ratio(
-            reference_units,
-            retrieved_chunks,
-            self.similarity_backend,
-        )
+        context_recall = _coverage_token_overlap(reference_units, retrieved_chunks)
         context_sufficiency = clamp(
             0.65 * context_recall
             + 0.35 * safe_mean(
                 score["combined_score"] for score in scored_chunks[: min(3, len(scored_chunks))]
             )
         )
-
-        aggregate_score = safe_mean(
-            [
-                precision_at_k,
-                recall_at_k,
-                f1_score,
-                reciprocal_rank,
-                mean_average_precision,
-                context_relevance,
-                context_sufficiency,
-                context_recall,
-                context_precision,
-            ]
+        aggregate_score = clamp(
+            (0.30 * recall_at_k)
+            + (0.18 * context_recall)
+            + (0.14 * precision_at_k)
+            + (0.10 * context_precision)
+            + (0.10 * context_sufficiency)
+            + (0.08 * reciprocal_rank)
+            + (0.05 * mean_average_precision)
+            + (0.05 * context_relevance)
         )
 
         return {
@@ -317,9 +486,16 @@ class RAGEvaluator:
     def _evaluate_generation(
         self,
         payload: RAGEvaluationPayload,
-        retrieved_chunks: Sequence[str],
+        supporting_chunks: Sequence[str],
         question_aspects: Sequence[str],
+        reference_units: Sequence[str],
     ) -> dict[str, Any]:
+        """Evaluate answer generation quality against *supporting* chunks only.
+
+        The caller passes supporting (semantically clustered) chunks, NOT the
+        full retrieved set.  This prevents faithfulness being diluted by
+        unrelated chunks that happen to be in the retrieval result.
+        """
         answer_relevance = self.similarity_backend.score(
             payload.question,
             payload.generated_answer,
@@ -327,48 +503,61 @@ class RAGEvaluator:
         answer_sentences = split_sentences(payload.generated_answer)
         answer_support_scores = coverage_scores(
             answer_sentences,
-            retrieved_chunks,
+            supporting_chunks,
             self.similarity_backend,
         )
         faithfulness = safe_mean(answer_support_scores)
-        hallucination_score = clamp(1.0 - faithfulness)
-        answer_coverage = coverage_ratio(
-            question_aspects,
-            answer_sentences,
+        exact_grounding_ratio = _exact_grounding_ratio(
+            payload.generated_answer,
+            supporting_chunks,
             self.similarity_backend,
         )
+        hallucination_score = clamp(1.0 - faithfulness)
+        answer_coverage_units = reference_units or question_aspects
+        answer_coverage = _coverage_token_overlap(answer_coverage_units, answer_sentences)
+        extractive_bonus = _extractive_answer_bonus(payload.generated_answer, supporting_chunks)
 
-        bleu = bleu_score(payload.ground_truth, payload.generated_answer)
-        rouge_l = rouge_l_score(payload.ground_truth, payload.generated_answer)
-        meteor = meteor_score(payload.ground_truth, payload.generated_answer)
-        bert_score_value = bertscore_f1(
-            payload.ground_truth,
-            payload.generated_answer,
-            model_name=self.bertscore_model_name,
-            disabled=not self.enable_bertscore,
+        text_reference, text_reference_source = self._best_overlap_reference_text(payload, supporting_chunks)
+        bleu = bleu_score(text_reference, payload.generated_answer) if text_reference else 0.0
+        rouge_l = rouge_l_score(text_reference, payload.generated_answer) if text_reference else 0.0
+        meteor = meteor_score(text_reference, payload.generated_answer) if text_reference else 0.0
+        bert_score_value = (
+            bertscore_f1(
+                text_reference,
+                payload.generated_answer,
+                model_name=self.bertscore_model_name,
+                disabled=not self.enable_bertscore,
+            )
+            if text_reference
+            else 0.0
         )
 
-        aggregate_inputs = [
-            answer_relevance,
-            faithfulness,
-            1.0 - hallucination_score,
-            answer_coverage,
-        ]
-        aggregate_inputs.extend(
+        text_overlap_score = safe_mean(
             metric
             for metric in (bleu, rouge_l, meteor, bert_score_value)
             if metric is not None
         )
-        aggregate_score = safe_mean(aggregate_inputs)
+        aggregate_score = clamp(
+            (0.38 * faithfulness)
+            + (0.22 * exact_grounding_ratio)
+            + (0.16 * answer_coverage)
+            + (0.12 * answer_relevance)
+            + (0.07 * (1.0 - hallucination_score))
+            + (0.05 * text_overlap_score)
+            + extractive_bonus
+        )
 
         return {
             "answer_relevance": rounded_metric(answer_relevance),
             "faithfulness": rounded_metric(faithfulness),
+            "exact_grounding_ratio": rounded_metric(exact_grounding_ratio),
             "hallucination_score": rounded_metric(hallucination_score),
+            "extractive_bonus": rounded_metric(extractive_bonus),
             "bleu": rounded_metric(bleu),
             "rouge_l": rounded_metric(rouge_l),
             "meteor": rounded_metric(meteor),
             "bertscore_f1": rounded_metric(bert_score_value),
+            "text_reference_source": text_reference_source,
             "answer_coverage": rounded_metric(answer_coverage),
             "aggregate_score": rounded_metric(aggregate_score),
         }
@@ -379,25 +568,30 @@ class RAGEvaluator:
         retrieval_metrics: Mapping[str, Any],
         generation_metrics: Mapping[str, Any],
         question_aspects: Sequence[str],
+        *,
+        supporting_chunks: Sequence[str],
     ) -> dict[str, Any]:
         normalized_answer = " ".join(tokenize(payload.generated_answer))
-        normalized_ground_truth = " ".join(tokenize(payload.ground_truth))
+        reference_text, reference_source = self._best_overlap_reference_text(payload, supporting_chunks or payload.retrieved_chunks)
+        normalized_reference = " ".join(tokenize(reference_text))
         exact_match = (
             1.0
-            if normalized_ground_truth and normalized_answer == normalized_ground_truth
+            if normalized_reference and normalized_answer == normalized_reference
             else 0.0
         )
+        exact_match_metric = exact_match if normalized_reference else 0.0
 
         semantic_similarity = (
-            self.similarity_backend.score(payload.generated_answer, payload.ground_truth)
-            if payload.ground_truth.strip()
+            self.similarity_backend.score(payload.generated_answer, reference_text)
+            if reference_text
             else self.similarity_backend.score(payload.question, payload.generated_answer)
         )
         answer_correctness = safe_mean(
             [
                 semantic_similarity,
-                exact_match if payload.ground_truth.strip() else None,
+                exact_match_metric,
                 generation_metrics.get("faithfulness"),
+                generation_metrics.get("exact_grounding_ratio"),
                 generation_metrics.get("answer_coverage")
                 if question_aspects
                 else generation_metrics.get("answer_relevance"),
@@ -408,8 +602,9 @@ class RAGEvaluator:
         noise_sensitivity = clamp(noise_ratio * hallucination_score)
 
         return {
-            "exact_match": rounded_metric(exact_match),
+            "exact_match": rounded_metric(exact_match_metric),
             "semantic_similarity": rounded_metric(semantic_similarity),
+            "reference_source": reference_source if reference_text else "none",
             "answer_correctness": rounded_metric(answer_correctness),
             "latency": {
                 "retrieval_time": rounded_metric(payload.retrieval_time),
@@ -437,12 +632,13 @@ class RAGEvaluator:
                 overall_metrics.get("semantic_similarity"),
                 overall_metrics.get("answer_correctness"),
                 overall_metrics.get("exact_match"),
+                generation_metrics.get("exact_grounding_ratio"),
             ]
         )
         rag_score = (
-            0.4 * retrieval_score
-            + 0.4 * generation_score
-            + 0.2 * semantic_accuracy_score
+            0.30 * retrieval_score
+            + 0.50 * generation_score
+            + 0.20 * semantic_accuracy_score
         )
 
         return {

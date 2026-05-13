@@ -11,7 +11,7 @@ const API = axios.create({
   timeout: 60000,
 });
 
-function resolveStoredToken() {
+export function resolveStoredToken() {
   const directToken = localStorage.getItem(TOKEN_STORAGE_KEY);
 
   if (directToken) {

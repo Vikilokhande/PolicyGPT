@@ -68,46 +68,76 @@ class EvaluateRouteTests(unittest.TestCase):
             "What is the annual leave carry forward limit?",
             fake_llm.prompts[0],
         )
-        self.assertIn("Do NOT produce a one-liner bare fact", fake_llm.prompts[0])
+        self.assertIn("Answer STRICTLY using the provided retrieved document chunks.", fake_llm.prompts[0])
+        self.assertIn("Answer not found in provided context", fake_llm.prompts[0])
+        self.assertIn("FINAL ANSWER:", fake_llm.prompts[0])
+
+    def test_generate_answer_expands_exact_five_word_fragment(self):
+        fake_llm = _FakeLLM("may lead to disciplinary action.")
+
+        with patch("backend.routes.evaluate.get_llm", return_value=fake_llm):
+            answer, generation_time = generate_answer(
+                "What happens if employees violate the policy?",
+                [
+                    "Violations of this policy may lead to disciplinary action.",
+                ],
+            )
+
+        self.assertEqual(
+            answer,
+            "Violations of this policy may lead to disciplinary action.",
+        )
+        self.assertGreaterEqual(generation_time, 0.0)
 
     def test_evaluate_generates_answer_when_request_answer_is_empty(self):
-        # Fake LLM returns a very short answer (< MIN_ANSWER_WORDS=5) so that
-        # expand_answer grabs the best-matching full sentence from the context.
-        fake_llm = _FakeLLM("10 days.")
         fake_metrics = {"scores": {"rag_score": 0.91}}
+        fake_rag_output = {
+            "answer": "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            "chunks": [
+                "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            ],
+            "sources": ["Leave Policy - Page 1"],
+            "retrieval_time": 0.0123,
+            "generation_time": 0.0456,
+        }
 
         with (
-            patch("backend.routes.evaluate.get_llm", return_value=fake_llm),
+            patch("backend.routes.evaluate.run_rag_pipeline", return_value=fake_rag_output) as rag_mock,
             patch("backend.routes.evaluate.evaluate_rag_payload", return_value=fake_metrics) as evaluate_mock,
         ):
             response = evaluate(
                 EvaluateRequest(
                     question="What is the annual leave carry forward limit?",
-                    retrieved_chunks=[
-                        "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
-                    ],
                     ground_truth="Employees may carry forward up to 10 days of annual leave into the next calendar year.",
                 ),
                 current_user=SimpleNamespace(id=1),
             )
 
+        rag_mock.assert_called_once()
         payload = evaluate_mock.call_args.args[0]
         self.assertEqual(
             payload.generated_answer,
-            "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            fake_rag_output["answer"],
         )
-        self.assertIsNotNone(payload.generation_time)
+        self.assertEqual(
+            payload.retrieved_chunks,
+            tuple(fake_rag_output["chunks"]),
+        )
+        self.assertEqual(payload.retrieval_time, fake_rag_output["retrieval_time"])
+        self.assertEqual(payload.generation_time, fake_rag_output["generation_time"])
         self.assertEqual(
             response["generated_answer"],
-            "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            fake_rag_output["answer"],
         )
+        self.assertEqual(response["retrieved_chunks"], fake_rag_output["chunks"])
+        self.assertEqual(response["sources"], fake_rag_output["sources"])
         self.assertEqual(response["scores"]["rag_score"], 0.91)
 
-    def test_evaluate_uses_supplied_generated_answer_without_calling_llm(self):
+    def test_evaluate_uses_supplied_generated_answer_without_calling_rag_pipeline(self):
         fake_metrics = {"scores": {"rag_score": 0.88}}
 
         with (
-            patch("backend.routes.evaluate.get_llm") as get_llm_mock,
+            patch("backend.routes.evaluate.run_rag_pipeline") as rag_mock,
             patch("backend.routes.evaluate.evaluate_rag_payload", return_value=fake_metrics) as evaluate_mock,
         ):
             response = evaluate(
@@ -120,7 +150,7 @@ class EvaluateRouteTests(unittest.TestCase):
             )
 
         payload = evaluate_mock.call_args.args[0]
-        get_llm_mock.assert_not_called()
+        rag_mock.assert_not_called()
         self.assertEqual(
             payload.generated_answer,
             "Contact IT support to reset a forgotten password.",
@@ -130,6 +160,80 @@ class EvaluateRouteTests(unittest.TestCase):
             response["generated_answer"],
             "Contact IT support to reset a forgotten password.",
         )
+
+    def test_evaluate_populates_missing_chunks_from_rag_pipeline(self):
+        fake_metrics = {"scores": {"rag_score": 0.84}}
+        fake_rag_output = {
+            "answer": "Users must contact IT support to reset a forgotten password.",
+            "chunks": [
+                "Users must contact IT support to reset a forgotten password.",
+            ],
+            "sources": ["Security Policy - Page 3"],
+            "retrieval_time": 0.009,
+            "generation_time": 0.031,
+        }
+
+        with (
+            patch("backend.routes.evaluate.run_rag_pipeline", return_value=fake_rag_output) as rag_mock,
+            patch("backend.routes.evaluate.evaluate_rag_payload", return_value=fake_metrics) as evaluate_mock,
+        ):
+            response = evaluate(
+                EvaluateRequest(
+                    question="How do I reset my password?",
+                    generated_answer="Contact IT support to reset a forgotten password.",
+                ),
+                current_user=SimpleNamespace(id=1),
+            )
+
+        rag_mock.assert_called_once()
+        payload = evaluate_mock.call_args.args[0]
+        self.assertEqual(
+            payload.generated_answer,
+            "Contact IT support to reset a forgotten password.",
+        )
+        self.assertEqual(
+            payload.retrieved_chunks,
+            tuple(fake_rag_output["chunks"]),
+        )
+        self.assertEqual(payload.retrieval_time, fake_rag_output["retrieval_time"])
+        self.assertIsNone(payload.generation_time)
+        self.assertEqual(
+            response["generated_answer"],
+            "Contact IT support to reset a forgotten password.",
+        )
+        self.assertEqual(response["retrieved_chunks"], fake_rag_output["chunks"])
+        self.assertEqual(response["scores"]["rag_score"], 0.84)
+
+    def test_evaluate_replaces_supplied_chunks_when_answer_is_missing(self):
+        fake_metrics = {"scores": {"rag_score": 0.79}}
+        fake_rag_output = {
+            "answer": "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            "chunks": [
+                "Employees may carry forward up to 10 days of annual leave into the next calendar year.",
+            ],
+            "sources": ["Leave Policy - Page 1"],
+            "retrieval_time": 0.015,
+            "generation_time": 0.038,
+        }
+
+        with (
+            patch("backend.routes.evaluate.run_rag_pipeline", return_value=fake_rag_output) as rag_mock,
+            patch("backend.routes.evaluate.evaluate_rag_payload", return_value=fake_metrics) as evaluate_mock,
+        ):
+            response = evaluate(
+                EvaluateRequest(
+                    question="What is the annual leave carry forward limit?",
+                    retrieved_chunks=["stale caller chunk"],
+                ),
+                current_user=SimpleNamespace(id=1),
+            )
+
+        rag_mock.assert_called_once()
+        payload = evaluate_mock.call_args.args[0]
+        self.assertEqual(payload.generated_answer, fake_rag_output["answer"])
+        self.assertEqual(payload.retrieved_chunks, tuple(fake_rag_output["chunks"]))
+        self.assertEqual(response["retrieved_chunks"], fake_rag_output["chunks"])
+        self.assertEqual(response["scores"]["rag_score"], 0.79)
 
 
 if __name__ == "__main__":

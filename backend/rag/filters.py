@@ -119,12 +119,8 @@ def tier_filter_payload(tier: str, tenant_id: str, user_id: str = "", document_i
                 "user_id is required for tier='personal' — cannot isolate personal docs without it"
             )
         must_conds.append(_must_condition("user_id", normalized_user_id))
-        must_conds.append(
-            _should_condition(
-                _must_condition("visibility", "private"),
-                _must_condition("document_type", "user_upload"),
-            )
-        )
+        must_conds.append(_must_condition("visibility", "private"))
+        must_conds.append(_must_condition("document_type", "user_upload"))
         if normalized_doc_id:
             must_conds.append(_must_condition("document_id", normalized_doc_id))
         _log.debug(
@@ -134,12 +130,8 @@ def tier_filter_payload(tier: str, tenant_id: str, user_id: str = "", document_i
 
     # Company mode: company-visible documents only.
     elif tier == "company":
-        must_conds.append(
-            _should_condition(
-                _must_condition("visibility", "company"),
-                _must_condition("document_type", "policy"),
-            )
-        )
+        must_conds.append(_must_condition("visibility", "company"))
+        must_conds.append(_must_condition("document_type", "policy"))
         if normalized_doc_id:
             must_conds.append(_must_condition("document_id", normalized_doc_id))
         _log.debug(
@@ -179,12 +171,8 @@ def tier_filter_payload(tier: str, tenant_id: str, user_id: str = "", document_i
             must_conds.append(_must_condition("document_id", normalized_doc_id))
         if normalized_user_id:
             must_conds.append(_must_condition("user_id", normalized_user_id))
-            must_conds.append(
-                _should_condition(
-                    _must_condition("visibility", "private"),
-                    _must_condition("document_type", "user_upload"),
-                )
-            )
+            must_conds.append(_must_condition("visibility", "private"))
+            must_conds.append(_must_condition("document_type", "user_upload"))
             _log.debug(
                 "[FILTER_BUILD] tier=user tenant_id=%s user_id=%s document_id=%s",
                 normalized_tenant, normalized_user_id, normalized_doc_id,

@@ -21,7 +21,7 @@ export default function HRInsights({
     return requests.filter(
       (r) =>
         (r.subject || "").toLowerCase().includes(q) ||
-        (r.requester || "").toLowerCase().includes(q)
+        (r.requesterName || r.requester || "").toLowerCase().includes(q)
     );
   }, [requests, requestSearch]);
 
@@ -128,14 +128,15 @@ export default function HRInsights({
         ) : (
           <div className="requestBoard">
             {filteredRequests.map((request) => {
-              const initials = (request.requester || "?").charAt(0).toUpperCase();
+              const displayName = request.requesterName || request.requester || "?";
+              const initials = displayName.charAt(0).toUpperCase();
               const isResolved = request.status === "resolved";
               return (
                 <div key={request.id} className="requestBoardItem">
                   <div className="requestBoardAvatar">{initials}</div>
                   <div className="requestBoardInfo">
                     <strong>{request.subject}</strong>
-                    <p>{request.requester}</p>
+                    <p>{displayName}</p>
                   </div>
                   <StatusBadge status={isResolved ? "embedded" : "processing"}>
                     {request.status}

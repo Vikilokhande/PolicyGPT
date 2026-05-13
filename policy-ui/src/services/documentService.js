@@ -145,6 +145,8 @@ export function normalizeDocumentRecord(document) {
     temporary: presentation.temporary,
     documentMode: presentation.documentMode,
     scopeLabel: presentation.scopeLabel,
+    // Propagate backend source_type / visibility for scope-based filtering
+    source_type: document.source_type || document.visibility || (presentation.temporary ? "personal" : "company"),
     addedAt: document.upload_date || new Date().toISOString(),
     lastReferencedAt: document.upload_date || new Date().toISOString(),
     chunkCount: document.chunk_count || 0,

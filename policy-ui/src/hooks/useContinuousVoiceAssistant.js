@@ -3,12 +3,10 @@ import useRealtimeSpeechRecognition from "./useRealtimeSpeechRecognition";
 import {
   getVoiceAssistantErrorMessage,
   isVoiceAssistantAbortError,
+  sendVoiceAssistantAudio,
   streamVoiceAssistantReply,
 } from "../services/voiceAssistantService";
 import {
-  INTERIM_CONFIDENCE_THRESHOLD,
-  REQUEST_DEBOUNCE_MS,
-  STREAM_STATUS_LABELS,
   TRANSCRIPT_MIN_LENGTH,
   VOICE_ASSISTANT_STATES,
   VOICE_MODE_OPTIONS,
@@ -20,6 +18,31 @@ function canUseSpeechSynthesis() {
     typeof window !== "undefined" &&
     typeof window.speechSynthesis !== "undefined" &&
     typeof window.SpeechSynthesisUtterance !== "undefined"
+  );
+}
+
+function canCaptureAudio() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.MediaRecorder !== "undefined" &&
+    Boolean(window.navigator?.mediaDevices?.getUserMedia)
+  );
+}
+
+function resolveRecorderMimeType() {
+  if (typeof window === "undefined" || typeof window.MediaRecorder === "undefined") {
+    return "";
+  }
+
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+  ];
+
+  return (
+    candidates.find((candidate) => window.MediaRecorder.isTypeSupported?.(candidate)) || ""
   );
 }
 
@@ -52,6 +75,40 @@ function normalizeTranscript(value) {
 
 function isMeaningfulTranscript(value) {
   return normalizeTranscript(value).replace(/\b(um|uh|hmm|like)\b/g, "").trim().length >= 2;
+}
+
+function isVoiceInfrastructureError(message) {
+  const normalized = String(message || "").toLowerCase();
+  return (
+    normalized.includes("voice transcription is unavailable") ||
+    normalized.includes("openai-whisper") ||
+    normalized.includes("ffmpeg")
+  );
+}
+
+function normalizeVoiceErrorMessage(message) {
+  const rawMessage = String(message || "").trim();
+
+  if (!rawMessage) {
+    return "Voice service unavailable right now.";
+  }
+
+  if (
+    rawMessage === "Transcription failed" ||
+    isVoiceInfrastructureError(rawMessage)
+  ) {
+    return "Voice transcription failed. Try again.";
+  }
+
+  if (rawMessage === "Audio too small or empty") {
+    return "Audio too small or empty.";
+  }
+
+  if (rawMessage === "No speech detected") {
+    return "No speech detected. Please try again.";
+  }
+
+  return rawMessage;
 }
 
 function looksLikeSpeechEcho(transcript, spokenAnswer) {
@@ -174,6 +231,9 @@ function extractSpeechSegments(text, startIndex, forceFlush = false) {
   };
 }
 
+const TURN_COMMIT_DELAY_MS = 900;
+const FINAL_TURN_COMMIT_DELAY_MS = 280;
+
 export default function useContinuousVoiceAssistant({ token }) {
   const [messages, setMessages] = useState([]);
   const [mode, setModeState] = useState(loadStoredMode);
@@ -184,6 +244,7 @@ export default function useContinuousVoiceAssistant({ token }) {
   const [isEnabled, setIsEnabled] = useState(false);
   const [toasts, setToasts] = useState([]);
   const speechSupported = useMemo(() => canUseSpeechSynthesis(), []);
+  const audioCaptureSupported = useMemo(() => canCaptureAudio(), []);
   const modeRef = useRef(mode);
   const enabledRef = useRef(isEnabled);
   const stateRef = useRef(assistantState);
@@ -193,6 +254,8 @@ export default function useContinuousVoiceAssistant({ token }) {
   const conversationIdRef = useRef(createConversationId());
   const lastSentRef = useRef("");
   const dispatchTimerRef = useRef(0);
+  const turnCommitTimerRef = useRef(0);
+  const recordStopTimerRef = useRef(0);
   const toastTimersRef = useRef([]);
   const voicesRef = useRef([]);
   const speechQueueRef = useRef([]);
@@ -201,6 +264,11 @@ export default function useContinuousVoiceAssistant({ token }) {
   const activeUtteranceRef = useRef(null);
   const currentSpeakingTextRef = useRef("");
   const lastSpokenTextRef = useRef("");
+  const mediaStreamRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const pendingTranscriptRef = useRef("");
+  const finalTranscriptRef = useRef("");
 
   useEffect(() => {
     modeRef.current = mode;
@@ -245,6 +313,21 @@ export default function useContinuousVoiceAssistant({ token }) {
     dispatchTimerRef.current = 0;
   }, []);
 
+  const clearScheduledTurnCommit = useCallback(() => {
+    window.clearTimeout(turnCommitTimerRef.current);
+    turnCommitTimerRef.current = 0;
+  }, []);
+
+  const clearRecordStopTimer = useCallback(() => {
+    window.clearTimeout(recordStopTimerRef.current);
+    recordStopTimerRef.current = 0;
+  }, []);
+
+  const setAssistantEnabled = useCallback((enabled) => {
+    enabledRef.current = enabled;
+    setIsEnabled(enabled);
+  }, []);
+
   const updateMessage = useCallback((messageId, updater) => {
     setMessages((current) =>
       current.map((message) =>
@@ -257,6 +340,82 @@ export default function useContinuousVoiceAssistant({ token }) {
       )
     );
   }, []);
+
+  const releaseMediaStream = useCallback(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }, []);
+
+  const ensureMediaStream = useCallback(async () => {
+    if (mediaStreamRef.current) {
+      return mediaStreamRef.current;
+    }
+
+    if (!audioCaptureSupported) {
+      throw new Error("Audio capture is not available in this browser.");
+    }
+
+    const stream = await window.navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaStreamRef.current = stream;
+    return stream;
+  }, [audioCaptureSupported]);
+
+  const stopAudioCapture = useCallback((discard = false) => {
+    const recorder = mediaRecorderRef.current;
+
+    if (!recorder) {
+      audioChunksRef.current = [];
+      return;
+    }
+
+    if (discard) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = null;
+    }
+
+    if (recorder.state === "inactive") {
+      return;
+    }
+
+    try {
+      recorder.stop();
+    } catch {
+      if (discard) {
+        mediaRecorderRef.current = null;
+      }
+    }
+  }, []);
+
+  const scheduleTurnCommit = useCallback(
+    (delayMs = TURN_COMMIT_DELAY_MS) => {
+      clearScheduledTurnCommit();
+
+      turnCommitTimerRef.current = window.setTimeout(() => {
+        turnCommitTimerRef.current = 0;
+
+        if (
+          !enabledRef.current ||
+          stateRef.current !== VOICE_ASSISTANT_STATES.LISTENING
+        ) {
+          return;
+        }
+
+        const recorder = mediaRecorderRef.current;
+
+        if (!recorder || recorder.state !== "recording") {
+          return;
+        }
+
+        setStatusMessage("Transcribing your request...");
+        stopAudioCapture(false);
+      }, delayMs);
+    },
+    [clearScheduledTurnCommit, stopAudioCapture]
+  );
 
   const resetSpeechPipeline = useCallback(() => {
     speechSessionRef.current += 1;
@@ -396,7 +555,6 @@ export default function useContinuousVoiceAssistant({ token }) {
 
       currentSpeakingTextRef.current = segment;
       lastSpokenTextRef.current = segment;
-      transitionTo(VOICE_ASSISTANT_STATES.SPEAKING, "Speaking...");
     };
 
     const finalize = () => {
@@ -409,22 +567,7 @@ export default function useContinuousVoiceAssistant({ token }) {
 
       if (speechQueueRef.current.length) {
         pumpSpeechQueue();
-        return;
       }
-
-      if (activeRequestRef.current) {
-        transitionTo(VOICE_ASSISTANT_STATES.THINKING, "Finishing the response...");
-        return;
-      }
-
-      transitionTo(
-        enabledRef.current
-          ? VOICE_ASSISTANT_STATES.LISTENING
-          : VOICE_ASSISTANT_STATES.IDLE,
-        enabledRef.current
-          ? "Listening. Ask the next question whenever you're ready."
-          : "Assistant paused."
-      );
     };
 
     utterance.onend = finalize;
@@ -436,7 +579,7 @@ export default function useContinuousVoiceAssistant({ token }) {
       activeUtteranceRef.current = null;
       finalize();
     }
-  }, [speechSupported, transitionTo]);
+  }, [speechSupported]);
 
   const queueSpeechFromText = useCallback(
     (text, { forceFlush = false } = {}) => {
@@ -467,45 +610,24 @@ export default function useContinuousVoiceAssistant({ token }) {
     [pumpSpeechQueue, speechSupported]
   );
 
-  const dispatchTranscript = useCallback(
-    async (spokenText, { isFinal = false } = {}) => {
-      const question = cleanTranscript(spokenText);
-      const normalizedQuestion = normalizeTranscript(question);
-
-      if (!enabledRef.current || !token) {
+  // ── Streaming text path: use the recognized transcript directly ────
+  // When browser speech recognition produces text, we bypass the audio
+  // blob path and call the streaming /ask endpoint for real-time tokens.
+  const submitTextQuery = useCallback(
+    async (question) => {
+      if (!enabledRef.current || !token || !question?.trim()) {
         return;
       }
 
-      if (
-        !isMeaningfulTranscript(question) ||
-        normalizedQuestion.length <= TRANSCRIPT_MIN_LENGTH
-      ) {
-        return;
+      if (activeRequestRef.current) {
+        cancelActiveRequest("superseded");
       }
-
-      if (normalizedQuestion === lastSentRef.current) {
-        return;
-      }
-
-      if (
-        looksLikeSpeechEcho(
-          question,
-          `${currentSpeakingTextRef.current} ${lastSpokenTextRef.current}`
-        )
-      ) {
-        return;
-      }
-
-      clearPendingDispatch();
-      cancelActiveRequest("superseded");
-      stopSpeech();
 
       const activeTurn = upsertActiveTurn(question);
       const controller = new AbortController();
       const requestId = requestSequenceRef.current + 1;
 
       requestSequenceRef.current = requestId;
-      lastSentRef.current = normalizedQuestion;
       activeRequestRef.current = {
         controller,
         requestId,
@@ -513,12 +635,12 @@ export default function useContinuousVoiceAssistant({ token }) {
       };
 
       transitionTo(
-        VOICE_ASSISTANT_STATES.THINKING,
-        isFinal ? "Finalizing your request..." : "Thinking..."
+        VOICE_ASSISTANT_STATES.PROCESSING,
+        "Generating answer..."
       );
 
       try {
-        const finalAnswer = await streamVoiceAssistantReply(
+        const fullAnswer = await streamVoiceAssistantReply(
           {
             text: question,
             role: modeRef.current,
@@ -528,37 +650,14 @@ export default function useContinuousVoiceAssistant({ token }) {
           {
             signal: controller.signal,
             onChunk: (partialAnswer) => {
-              if (activeRequestRef.current?.requestId !== requestId) {
-                return;
-              }
-
+              if (activeRequestRef.current?.requestId !== requestId) return;
               updateMessage(activeTurn.assistantMessageId, {
                 content: partialAnswer,
                 status: "streaming",
                 mode: modeRef.current,
               });
-
+              // Stream TTS as tokens arrive
               queueSpeechFromText(partialAnswer);
-
-              if (
-                stateRef.current === VOICE_ASSISTANT_STATES.THINKING &&
-                !activeUtteranceRef.current
-              ) {
-                setStatusMessage("Answer incoming...");
-              }
-            },
-            onEvent: (event) => {
-              if (
-                activeRequestRef.current?.requestId !== requestId ||
-                stateRef.current !== VOICE_ASSISTANT_STATES.THINKING ||
-                event?.type !== "status"
-              ) {
-                return;
-              }
-
-              setStatusMessage(
-                STREAM_STATUS_LABELS[event.status] || "Thinking..."
-              );
             },
           }
         );
@@ -567,9 +666,143 @@ export default function useContinuousVoiceAssistant({ token }) {
           return;
         }
 
-        const safeAnswer =
-          cleanTranscript(finalAnswer) ||
-          "I'm still listening. Could you repeat that?";
+        const safeAnswer = String(fullAnswer || "").trim();
+        updateMessage(activeTurn.assistantMessageId, {
+          content: safeAnswer || "No response received.",
+          status: "complete",
+          mode: modeRef.current,
+        });
+
+        // Flush remaining TTS
+        queueSpeechFromText(safeAnswer, { forceFlush: true });
+        activeTurn.settled = true;
+        lastSentRef.current = "";
+
+        transitionTo(
+          VOICE_ASSISTANT_STATES.LISTENING,
+          "Response ready. Listening for the next question..."
+        );
+      } catch (error) {
+        if (isVoiceAssistantAbortError(error)) {
+          transitionTo(VOICE_ASSISTANT_STATES.LISTENING, "Listening...");
+          return;
+        }
+
+        const rawMessage = getVoiceAssistantErrorMessage(
+          error,
+          "Voice service unavailable right now."
+        );
+        const message = normalizeVoiceErrorMessage(rawMessage);
+
+        updateMessage(activeTurn.assistantMessageId, {
+          content: message,
+          status: "error",
+          mode: modeRef.current,
+        });
+
+        activeTurn.settled = true;
+        transitionTo(VOICE_ASSISTANT_STATES.LISTENING, "Error occurred. Still listening...");
+        pushToast(message, "error");
+      } finally {
+        if (activeRequestRef.current?.requestId === requestId) {
+          activeRequestRef.current = null;
+        }
+      }
+    },
+    [
+      cancelActiveRequest,
+      pushToast,
+      queueSpeechFromText,
+      token,
+      transitionTo,
+      updateMessage,
+      upsertActiveTurn,
+    ]
+  );
+
+  const submitRecordedAudio = useCallback(
+    async (audioBlob) => {
+      if (!enabledRef.current || !token || !audioBlob?.size) {
+        return;
+      }
+
+      if (activeRequestRef.current) {
+        return;
+      }
+
+      const previewQuestion =
+        cleanTranscript(finalTranscriptRef.current) ||
+        cleanTranscript(pendingTranscriptRef.current) ||
+        "Voice message";
+      const normalizedPreview = normalizeTranscript(previewQuestion);
+
+      if (
+        normalizedPreview &&
+        looksLikeSpeechEcho(
+          previewQuestion,
+          `${currentSpeakingTextRef.current} ${lastSpokenTextRef.current}`
+        )
+      ) {
+        return;
+      }
+
+      const activeTurn = upsertActiveTurn(previewQuestion);
+      const controller = new AbortController();
+      const requestId = requestSequenceRef.current + 1;
+
+      requestSequenceRef.current = requestId;
+      activeRequestRef.current = {
+        controller,
+        requestId,
+        assistantMessageId: activeTurn.assistantMessageId,
+      };
+
+      transitionTo(
+        VOICE_ASSISTANT_STATES.PROCESSING,
+        "Processing your request..."
+      );
+
+      try {
+        const response = await sendVoiceAssistantAudio(
+          {
+            audioBlob,
+            role: modeRef.current,
+            conversationId: conversationIdRef.current,
+          },
+          token,
+          {
+            signal: controller.signal,
+          }
+        );
+
+        if (activeRequestRef.current?.requestId !== requestId) {
+          return;
+        }
+
+        const transcript =
+          cleanTranscript(response?.transcript) || previewQuestion;
+        const normalizedTranscriptValue = normalizeTranscript(transcript);
+
+        if (
+          !isMeaningfulTranscript(transcript) ||
+          normalizedTranscriptValue.length <= TRANSCRIPT_MIN_LENGTH
+        ) {
+          throw new Error("No speech detected. Please try again.");
+        }
+
+        lastSentRef.current = normalizedTranscriptValue;
+
+        updateMessage(activeTurn.userMessageId, {
+          content: transcript,
+          status: "complete",
+          mode: modeRef.current,
+        });
+
+        const safeAnswer = cleanTranscript(response?.answer);
+
+        if (!safeAnswer) {
+          throw new Error("Voice request completed without an answer.");
+        }
 
         updateMessage(activeTurn.assistantMessageId, {
           content: safeAnswer,
@@ -580,24 +813,30 @@ export default function useContinuousVoiceAssistant({ token }) {
         queueSpeechFromText(safeAnswer, { forceFlush: true });
         activeTurn.settled = true;
 
-        if (
-          !speechSupported ||
-          (!activeUtteranceRef.current && speechQueueRef.current.length === 0)
-        ) {
-          transitionTo(
-            VOICE_ASSISTANT_STATES.LISTENING,
-            "Listening. Ask the next question whenever you're ready."
-          );
-        }
+        // Auto-resume: transition to LISTENING and restart recording
+        // after the response, instead of disabling the assistant.
+        transitionTo(
+          VOICE_ASSISTANT_STATES.LISTENING,
+          "Response ready. Listening for the next question..."
+        );
+        // Start recording again after a brief pause for TTS to begin
+        window.setTimeout(() => {
+          if (enabledRef.current) {
+            void startAudioCapture();
+          }
+        }, 600);
       } catch (error) {
         if (isVoiceAssistantAbortError(error)) {
+          setAssistantEnabled(false);
+          transitionTo(VOICE_ASSISTANT_STATES.IDLE, "Voice request stopped.");
           return;
         }
 
-        const message = getVoiceAssistantErrorMessage(
+        const rawMessage = getVoiceAssistantErrorMessage(
           error,
           "Voice service unavailable right now."
         );
+        const message = normalizeVoiceErrorMessage(rawMessage);
 
         updateMessage(activeTurn.assistantMessageId, {
           content: message,
@@ -606,24 +845,26 @@ export default function useContinuousVoiceAssistant({ token }) {
         });
 
         activeTurn.settled = true;
-        transitionTo(
-          VOICE_ASSISTANT_STATES.LISTENING,
-          "Listening. Ask again whenever you're ready."
-        );
+        setAssistantEnabled(false);
+        transitionTo(VOICE_ASSISTANT_STATES.IDLE, "Voice failed. Tap to try again.");
         pushToast(message, "error");
       } finally {
+        clearRecordStopTimer();
+        clearScheduledTurnCommit();
+        finalTranscriptRef.current = "";
+        pendingTranscriptRef.current = "";
+
         if (activeRequestRef.current?.requestId === requestId) {
           activeRequestRef.current = null;
         }
       }
     },
     [
-      cancelActiveRequest,
-      clearPendingDispatch,
+      clearRecordStopTimer,
+      clearScheduledTurnCommit,
       pushToast,
       queueSpeechFromText,
-      speechSupported,
-      stopSpeech,
+      setAssistantEnabled,
       token,
       transitionTo,
       updateMessage,
@@ -631,8 +872,87 @@ export default function useContinuousVoiceAssistant({ token }) {
     ]
   );
 
+  const startAudioCapture = useCallback(async () => {
+    if (!enabledRef.current || activeRequestRef.current) {
+      return;
+    }
+
+    const existingRecorder = mediaRecorderRef.current;
+    if (existingRecorder && existingRecorder.state === "recording") {
+      return;
+    }
+
+    try {
+      const stream = await ensureMediaStream();
+      const mimeType = resolveRecorderMimeType();
+      const recorder = mimeType
+        ? new window.MediaRecorder(stream, { mimeType })
+        : new window.MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data?.size) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        clearRecordStopTimer();
+        const recordedChunks = audioChunksRef.current.slice();
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+
+        if (!enabledRef.current || !recordedChunks.length) {
+          setAssistantEnabled(false);
+          transitionTo(
+            VOICE_ASSISTANT_STATES.IDLE,
+            "No audio captured. Tap to try again."
+          );
+          return;
+        }
+
+        const blobType = mimeType || recordedChunks[0]?.type || "audio/webm";
+        const audioBlob = new Blob(recordedChunks, { type: blobType });
+
+        if (!audioBlob.size) {
+          setAssistantEnabled(false);
+          transitionTo(
+            VOICE_ASSISTANT_STATES.IDLE,
+            "No audio captured. Tap to try again."
+          );
+          return;
+        }
+
+        void submitRecordedAudio(audioBlob);
+      };
+
+      recorder.start(250);
+      clearRecordStopTimer();
+      // Removed the 4-second hard recording cap.
+      // The recording now continues until speech recognition's
+      // onSpeechEnd fires, or the user taps stop.
+    } catch (error) {
+      const message = getVoiceAssistantErrorMessage(
+        error,
+        "Microphone access is unavailable."
+      );
+      setAssistantEnabled(false);
+      transitionTo(VOICE_ASSISTANT_STATES.IDLE, message);
+      pushToast(message, "error");
+    }
+  }, [
+    clearRecordStopTimer,
+    ensureMediaStream,
+    pushToast,
+    setAssistantEnabled,
+    submitRecordedAudio,
+    transitionTo,
+  ]);
+
   const handleTranscriptCandidate = useCallback(
-    ({ transcript, confidence, isFinal }) => {
+    ({ transcript, isFinal }) => {
       const question = cleanTranscript(transcript);
       const normalizedQuestion = normalizeTranscript(question);
 
@@ -660,26 +980,39 @@ export default function useContinuousVoiceAssistant({ token }) {
         return;
       }
 
+      pendingTranscriptRef.current = question;
+
+      if (
+        stateRef.current === VOICE_ASSISTANT_STATES.LISTENING &&
+        mediaRecorderRef.current?.state === "recording"
+      ) {
+        scheduleTurnCommit(
+          isFinal ? FINAL_TURN_COMMIT_DELAY_MS : TURN_COMMIT_DELAY_MS
+        );
+      }
+
       if (isFinal) {
-        void dispatchTranscript(question, { isFinal: true });
-        return;
+        finalTranscriptRef.current = question;
+        // When browser speech recognition produces a final transcript,
+        // use the streaming text path directly for real-time response.
+        if (
+          recognitionSupported &&
+          isMeaningfulTranscript(question) &&
+          normalizedQuestion.length > TRANSCRIPT_MIN_LENGTH
+        ) {
+          lastSentRef.current = normalizedQuestion;
+          stopSpeech();
+          finalizeInterruptedTurn();
+          void submitTextQuery(question);
+        }
       }
-
-      if (confidence < INTERIM_CONFIDENCE_THRESHOLD) {
-        return;
-      }
-
-      clearPendingDispatch();
-
-      dispatchTimerRef.current = window.setTimeout(() => {
-        void dispatchTranscript(question, { isFinal: false });
-      }, REQUEST_DEBOUNCE_MS);
     },
-    [clearPendingDispatch, dispatchTranscript]
+    [finalizeInterruptedTurn, recognitionSupported, scheduleTurnCommit, stopSpeech, submitTextQuery]
   );
 
   const handleSpeechStart = useCallback(() => {
     clearPendingDispatch();
+    clearScheduledTurnCommit();
     lastSentRef.current = "";
 
     if (!enabledRef.current) {
@@ -698,10 +1031,13 @@ export default function useContinuousVoiceAssistant({ token }) {
     }
 
     transitionTo(VOICE_ASSISTANT_STATES.LISTENING, "Listening...");
+    void startAudioCapture();
   }, [
     cancelActiveRequest,
     clearPendingDispatch,
+    clearScheduledTurnCommit,
     finalizeInterruptedTurn,
+    startAudioCapture,
     stopSpeech,
     transitionTo,
   ]);
@@ -711,9 +1047,13 @@ export default function useContinuousVoiceAssistant({ token }) {
       enabledRef.current &&
       stateRef.current === VOICE_ASSISTANT_STATES.LISTENING
     ) {
-      setStatusMessage("Processing live transcript...");
+      scheduleTurnCommit(
+        finalTranscriptRef.current
+          ? FINAL_TURN_COMMIT_DELAY_MS
+          : TURN_COMMIT_DELAY_MS
+      );
     }
-  }, []);
+  }, [scheduleTurnCommit]);
 
   const handleRecognitionError = useCallback(
     (event) => {
@@ -725,9 +1065,12 @@ export default function useContinuousVoiceAssistant({ token }) {
         errorCode === "unsupported"
       ) {
         clearPendingDispatch();
+        clearScheduledTurnCommit();
         cancelActiveRequest("recognition-unavailable");
         stopSpeech();
-        setIsEnabled(false);
+        stopAudioCapture(true);
+        releaseMediaStream();
+        setAssistantEnabled(false);
         transitionTo(
           VOICE_ASSISTANT_STATES.IDLE,
           errorCode === "unsupported"
@@ -744,7 +1087,9 @@ export default function useContinuousVoiceAssistant({ token }) {
       }
 
       if (errorCode === "audio-capture") {
-        setIsEnabled(false);
+        stopAudioCapture(true);
+        releaseMediaStream();
+        setAssistantEnabled(false);
         transitionTo(
           VOICE_ASSISTANT_STATES.IDLE,
           "Microphone access is unavailable."
@@ -770,7 +1115,11 @@ export default function useContinuousVoiceAssistant({ token }) {
     [
       cancelActiveRequest,
       clearPendingDispatch,
+      clearScheduledTurnCommit,
       pushToast,
+      releaseMediaStream,
+      setAssistantEnabled,
+      stopAudioCapture,
       stopSpeech,
       transitionTo,
     ]
@@ -795,38 +1144,76 @@ export default function useContinuousVoiceAssistant({ token }) {
     voicesRef.current = window.speechSynthesis.getVoices();
   }, [speechSupported]);
 
-  const startAssistant = useCallback(() => {
+  const startAssistant = useCallback(async () => {
     if (!token) {
       pushToast("Please sign in to use the voice assistant.", "error");
       return;
     }
 
-    if (!recognitionSupported) {
-      pushToast("Speech recognition is not available in this browser.", "error");
+    if (!audioCaptureSupported) {
+      pushToast("Voice input is not available in this browser.", "error");
+      return;
+    }
+
+    if (stateRef.current !== VOICE_ASSISTANT_STATES.IDLE) {
+      return;
+    }
+
+    try {
+      await ensureMediaStream();
+    } catch (error) {
+      const message = getVoiceAssistantErrorMessage(
+        error,
+        "Microphone access is unavailable."
+      );
+      pushToast(message, "error");
       return;
     }
 
     lastSentRef.current = "";
+    pendingTranscriptRef.current = "";
+    finalTranscriptRef.current = "";
     activeTurnRef.current = null;
-    setIsEnabled(true);
+    setAssistantEnabled(true);
     transitionTo(
       VOICE_ASSISTANT_STATES.LISTENING,
-      "Listening. Speak naturally and interrupt at any time."
+      "Listening. Recording your question now."
     );
     primeVoices();
-  }, [primeVoices, pushToast, recognitionSupported, token, transitionTo]);
+    void startAudioCapture();
+  }, [
+    audioCaptureSupported,
+    ensureMediaStream,
+    primeVoices,
+    pushToast,
+    setAssistantEnabled,
+    startAudioCapture,
+    token,
+    transitionTo,
+  ]);
 
   const stopAssistant = useCallback(() => {
     clearPendingDispatch();
+    clearScheduledTurnCommit();
+    clearRecordStopTimer();
     cancelActiveRequest("assistant-paused");
     stopSpeech();
+    stopAudioCapture(true);
+    releaseMediaStream();
     lastSentRef.current = "";
+    pendingTranscriptRef.current = "";
+    finalTranscriptRef.current = "";
     activeTurnRef.current = null;
-    setIsEnabled(false);
+    setAssistantEnabled(false);
     transitionTo(VOICE_ASSISTANT_STATES.IDLE, "Assistant paused.");
   }, [
     cancelActiveRequest,
     clearPendingDispatch,
+    clearRecordStopTimer,
+    clearScheduledTurnCommit,
+    releaseMediaStream,
+    setAssistantEnabled,
+    stopAudioCapture,
     stopSpeech,
     transitionTo,
   ]);
@@ -837,27 +1224,31 @@ export default function useContinuousVoiceAssistant({ token }) {
       return;
     }
 
-    startAssistant();
+    void startAssistant();
   }, [startAssistant, stopAssistant]);
 
   const clearConversation = useCallback(() => {
     clearPendingDispatch();
+    clearScheduledTurnCommit();
+    clearRecordStopTimer();
     cancelActiveRequest("conversation-reset");
     stopSpeech();
+    stopAudioCapture(true);
     activeTurnRef.current = null;
     lastSentRef.current = "";
+    pendingTranscriptRef.current = "";
+    finalTranscriptRef.current = "";
     conversationIdRef.current = createConversationId();
+    setAssistantEnabled(false);
     setMessages([]);
-    transitionTo(
-      isEnabled ? VOICE_ASSISTANT_STATES.LISTENING : VOICE_ASSISTANT_STATES.IDLE,
-      isEnabled
-        ? "Listening. Speak naturally and interrupt at any time."
-        : "Assistant paused."
-    );
+    transitionTo(VOICE_ASSISTANT_STATES.IDLE, "Assistant paused.");
   }, [
     cancelActiveRequest,
     clearPendingDispatch,
-    isEnabled,
+    clearRecordStopTimer,
+    clearScheduledTurnCommit,
+    setAssistantEnabled,
+    stopAudioCapture,
     stopSpeech,
     transitionTo,
   ]);
@@ -896,15 +1287,28 @@ export default function useContinuousVoiceAssistant({ token }) {
   useEffect(() => {
     return () => {
       clearPendingDispatch();
+      clearScheduledTurnCommit();
+      clearRecordStopTimer();
       clearToastTimers();
       cancelActiveRequest("assistant-unmounted");
       stopSpeech();
+      stopAudioCapture(true);
+      releaseMediaStream();
     };
-  }, [cancelActiveRequest, clearPendingDispatch, clearToastTimers, stopSpeech]);
+  }, [
+    cancelActiveRequest,
+    clearPendingDispatch,
+    clearRecordStopTimer,
+    clearScheduledTurnCommit,
+    clearToastTimers,
+    releaseMediaStream,
+    stopAudioCapture,
+    stopSpeech,
+  ]);
 
   const isListening = assistantState === VOICE_ASSISTANT_STATES.LISTENING;
-  const isProcessing = assistantState === VOICE_ASSISTANT_STATES.THINKING;
-  const isSpeaking = assistantState === VOICE_ASSISTANT_STATES.SPEAKING;
+  const isProcessing = assistantState === VOICE_ASSISTANT_STATES.PROCESSING;
+  const isSpeaking = false;
 
   return {
     clearConversation,
@@ -917,7 +1321,7 @@ export default function useContinuousVoiceAssistant({ token }) {
     mode,
     modeOptions: VOICE_MODE_OPTIONS,
     phase: assistantState,
-    recognitionSupported,
+    recognitionSupported: audioCaptureSupported || recognitionSupported,
     speechSupported,
     statusMessage,
     toasts,

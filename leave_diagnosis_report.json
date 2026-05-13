@@ -1,0 +1,151 @@
+{
+  "summary": [
+    {
+      "id": "Q1",
+      "pass": false,
+      "issues": 2,
+      "ask_ok": false,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.6887
+    },
+    {
+      "id": "Q2",
+      "pass": false,
+      "issues": 2,
+      "ask_ok": true,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.5714
+    },
+    {
+      "id": "Q3",
+      "pass": false,
+      "issues": 2,
+      "ask_ok": true,
+      "ev_chunks": 2,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.5909
+    },
+    {
+      "id": "Q4",
+      "pass": false,
+      "issues": 1,
+      "ask_ok": true,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.6095
+    },
+    {
+      "id": "Q5",
+      "pass": false,
+      "issues": 3,
+      "ask_ok": true,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.4501
+    },
+    {
+      "id": "Q6",
+      "pass": false,
+      "issues": 1,
+      "ask_ok": true,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.3665
+    },
+    {
+      "id": "Q7",
+      "pass": true,
+      "issues": 0,
+      "ask_ok": true,
+      "ev_chunks": 1,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.7573
+    },
+    {
+      "id": "Q8",
+      "pass": true,
+      "issues": 0,
+      "ask_ok": true,
+      "ev_chunks": 2,
+      "f1": 1.0,
+      "faith": 0.98,
+      "ctx": 1.0,
+      "ans_r": 0.6626
+    }
+  ],
+  "issues": [
+    {
+      "id": "Q1",
+      "question": "What is the entitlement for casual and sick leave per year?",
+      "issues": [
+        "/ask FAILED: /ask read timeout (>90s)",
+        "/evaluate: answer missing key facts ['12', 'casual']"
+      ]
+    },
+    {
+      "id": "Q2",
+      "question": "How many privilege leave days are allowed per year?",
+      "issues": [
+        "/ask: answer missing key facts ['privilege'] \u2014 possible retrieval miss or hallucination",
+        "/evaluate: answer missing key facts ['privilege']"
+      ]
+    },
+    {
+      "id": "Q3",
+      "question": "What happens to unused casual or sick leave?",
+      "issues": [
+        "/ask: answer missing key facts ['lapses', 'year', 'unused'] \u2014 possible retrieval miss or hallucination",
+        "/evaluate: answer missing key facts ['lapses', 'year', 'unused']"
+      ]
+    },
+    {
+      "id": "Q4",
+      "question": "What is the maximum number of privilege leave days that can be carried forward?",
+      "issues": [
+        "/ask: answer missing key facts ['90', 'carried forward', 'privilege'] \u2014 possible retrieval miss or hallucination"
+      ]
+    },
+    {
+      "id": "Q5",
+      "question": "What must employees do before taking leave?",
+      "issues": [
+        "/ask: answer missing key facts ['prior approval', 'application'] \u2014 possible retrieval miss or hallucination",
+        "/evaluate: answer missing key facts ['prior approval', 'application']",
+        "answer_relevance=0.450 low \u2014 answer may be off-topic"
+      ]
+    },
+    {
+      "id": "Q6",
+      "question": "What happens when all leave balances are exhausted?",
+      "issues": [
+        "answer_relevance=0.366 low \u2014 answer may be off-topic"
+      ]
+    },
+    {
+      "id": "Q7",
+      "question": "What type of leave is used when an employee is unwell?",
+      "issues": []
+    },
+    {
+      "id": "Q8",
+      "question": "What type of leave is used for unplanned personal commitments?",
+      "issues": []
+    }
+  ]
+}

@@ -44,6 +44,12 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from backend.core.query_activity import (
+    query_active_count,
+    query_pause_reason,
+    query_pause_sleep_seconds,
+    query_traffic_active,
+)
 from backend.rag.logging_utils import log_event
 
 # Import lazily to avoid circular import at module load time
@@ -76,18 +82,18 @@ QDRANT_API_KEY        = os.getenv("QDRANT_API_KEY", "")
 QDRANT_COLLECTION     = os.getenv("QDRANT_COLLECTION_NAME", "documents")
 QDRANT_VECTOR_SIZE    = _ei("QDRANT_VECTOR_SIZE", 384)
 
-BATCH_SIZE            = _ei("QDRANT_BATCH_SIZE", 50)       # points per upsert
-MAX_RETRIES           = _ei("QDRANT_MAX_RETRIES", 3)
-RETRY_BASE_S          = _ef("QDRANT_RETRY_BASE_S", 0.5)
-RETRY_MAX_S           = _ef("QDRANT_RETRY_MAX_S", 8.0)
+BATCH_SIZE            = max(1, _ei("QDRANT_BATCH_SIZE", 10))
+_RETRY_SCHEDULE       = (2.0, 4.0, 8.0, 16.0, 32.0)
+MAX_RETRIES           = min(max(1, _ei("QDRANT_MAX_RETRIES", len(_RETRY_SCHEDULE))), len(_RETRY_SCHEDULE))
 
-WRITE_TIMEOUT_S       = _ef("QDRANT_WRITE_TIMEOUT_S", 15.0)
+WRITE_TIMEOUT_S       = _ef("QDRANT_WRITE_TIMEOUT_S", 120.0)
 READ_TIMEOUT_S        = _ef("QDRANT_READ_TIMEOUT_S", 8.0)
 
 CB_FAILURE_THRESHOLD  = _ei("QDRANT_CB_FAILURES", 5)       # trips breaker
 CB_OPEN_DURATION_S    = _ef("QDRANT_CB_OPEN_S", 60.0)     # pause while open
 
 RATE_LIMIT_RPS        = _ef("QDRANT_RATE_LIMIT_RPS", 20.0) # max calls/second
+COLLECTION_READY      = False
 
 
 # ─────────────────────────── helpers ─────────────────────────────────────────
@@ -100,6 +106,7 @@ def _is_transient(exc: Exception) -> bool:
             "10054",          # WinError — connection reset by peer
             "10061",          # WinError — connection refused
             "readtimeout",
+            "writetimeout",
             "connecttimeout",
             "timed out",
             "connection reset",
@@ -121,6 +128,30 @@ def _backoff(attempt: int) -> float:
 
 
 # ─────────────────────────── rate limiter ────────────────────────────────────
+def _is_ssl_timeout(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "handshake operation timed out" in msg or "_ssl.c" in msg or "connecttimeout" in msg
+
+
+def _backoff(attempt: int) -> float:
+    return float(_RETRY_SCHEDULE[min(max(0, attempt), len(_RETRY_SCHEDULE) - 1)])
+
+
+def _wait_for_query_idle(operation: str, *, batch_id: str = "", document_id: str = "") -> None:
+    while query_traffic_active():
+        sleep_s = query_pause_sleep_seconds()
+        log_event(
+            "QDRANT_WRITE_PAUSED",
+            operation=operation,
+            batch_id=batch_id,
+            document_id=document_id,
+            reason=query_pause_reason() or "query_active",
+            active_queries=query_active_count(),
+            sleep_s=sleep_s,
+        )
+        time.sleep(sleep_s)
+
+
 class _TokenBucket:
     """Simple thread-safe token-bucket rate limiter."""
 
@@ -219,6 +250,8 @@ class QdrantResilience:
         self._cb      = _CircuitBreaker(CB_FAILURE_THRESHOLD, CB_OPEN_DURATION_S)
         self._bucket  = _TokenBucket(RATE_LIMIT_RPS)
         self._request_id_counter = 0
+        self._payload_indexes_ready = False
+        self._payload_index_lock = threading.Lock()
 
     # ── connection management ──────────────────────────────────────────────
     def _make_client(self) -> QdrantClient:
@@ -267,6 +300,12 @@ class QdrantResilience:
 
         last_exc: Exception | None = None
         for attempt in range(MAX_RETRIES):
+            if self._cb.is_open:
+                raise RuntimeError(
+                    f"[CIRCUIT_OPEN] Qdrant circuit breaker is OPEN â€” "
+                    f"skipping {operation}. Will retry in ~{CB_OPEN_DURATION_S}s."
+                )
+
             self._bucket.acquire()   # rate-limit
             try:
                 client = self._get_client()
@@ -307,6 +346,9 @@ class QdrantResilience:
                     # Dead connection — force reconnect on next attempt
                     self._reset_client()
 
+                if _is_ssl_timeout(exc) and attempt >= 2:
+                    break
+
                 if attempt < MAX_RETRIES - 1:
                     delay = _backoff(attempt)
                     time.sleep(delay)
@@ -330,6 +372,8 @@ class QdrantResilience:
     # ── public API ─────────────────────────────────────────────────────────
     def ensure_collection(self) -> None:
         """Create collection if it does not exist."""
+        global COLLECTION_READY
+
         def _fn(client: QdrantClient) -> None:
             if not client.collection_exists(QDRANT_COLLECTION):
                 client.create_collection(
@@ -339,27 +383,46 @@ class QdrantResilience:
                         distance=Distance.COSINE,
                     ),
                 )
+                self._payload_indexes_ready = False
                 log_event("QDRANT_COLLECTION_CREATED", collection=QDRANT_COLLECTION)
 
         self._call("ensure_collection", _fn)
+        COLLECTION_READY = True
 
     def ensure_payload_indexes(self) -> None:
         """Create keyword indexes required by retrieval filters (idempotent)."""
-        self.ensure_collection()
-        for field in ("document_id", "tenant_id", "document_type", "user_id", "visibility"):
-            def _fn(client: QdrantClient, _field=field) -> None:
-                try:
-                    client.create_payload_index(
-                        collection_name=QDRANT_COLLECTION,
-                        field_name=_field,
-                        field_schema=PayloadSchemaType.KEYWORD,
-                    )
-                except Exception as exc:
-                    if "already exists" in str(exc).lower() or "conflict" in str(exc).lower():
-                        return  # idempotent — index exists, fine
-                    raise
+        global COLLECTION_READY
+        if self._payload_indexes_ready:
+            return
 
-            self._call("ensure_payload_index", _fn)
+        with self._payload_index_lock:
+            if self._payload_indexes_ready:
+                return
+            if not COLLECTION_READY:
+                raise RuntimeError("Qdrant collection is not initialized.")
+            for field in ("document_id", "tenant_id", "document_type", "user_id", "visibility"):
+                def _fn(client: QdrantClient, _field=field) -> None:
+                    try:
+                        client.create_payload_index(
+                            collection_name=QDRANT_COLLECTION,
+                            field_name=_field,
+                            field_schema=PayloadSchemaType.KEYWORD,
+                        )
+                    except Exception as exc:
+                        if "already exists" in str(exc).lower() or "conflict" in str(exc).lower():
+                            return  # idempotent - index exists, fine
+                        raise
+
+                self._call("ensure_payload_index", _fn)
+
+            self._payload_indexes_ready = True
+            log_event("QDRANT_PAYLOAD_INDEXES_READY", collection=QDRANT_COLLECTION)
+
+    def initialize_collection(self) -> None:
+        if COLLECTION_READY and self._payload_indexes_ready:
+            return
+        self.ensure_collection()
+        self.ensure_payload_indexes()
 
     def upsert(
         self,
@@ -367,6 +430,7 @@ class QdrantResilience:
         *,
         document_id: str = "",
         batch_id: str = "",
+        wait: bool = False,
     ) -> None:
         """
         Upsert *points* in micro-batches of BATCH_SIZE with retry per batch.
@@ -382,12 +446,20 @@ class QdrantResilience:
         for b_idx, batch in enumerate(batches):
             b_id = batch_id or str(uuid.uuid4())[:8]
             batch_label = f"{b_id}:{b_idx+1}/{len(batches)}"
+            _wait_for_query_idle("upsert_batch", batch_id=batch_label, document_id=document_id)
 
             def _fn(client: QdrantClient, _batch=batch) -> None:
                 client.upsert(
                     collection_name=QDRANT_COLLECTION,
                     points=_batch,
                     wait=True,                  # synchronous — confirm written
+                )
+
+            def _fn(client: QdrantClient, _batch=batch, _wait=bool(wait)) -> None:
+                client.upsert(
+                    collection_name=QDRANT_COLLECTION,
+                    points=_batch,
+                    wait=_wait,
                 )
 
             self._call(
@@ -499,6 +571,7 @@ class QdrantResilience:
         query_filter: Filter | None = None,
         document_id: str = "",
         allow_unfiltered: bool = False,
+        payload_fields: list[str] | None = None,
     ):
         """Vector similarity search with optional filter."""
         if query_filter is None and not allow_unfiltered:
@@ -510,17 +583,6 @@ class QdrantResilience:
             )
             return []
 
-        if query_filter is not None:
-            try:
-                self.ensure_payload_indexes()
-            except Exception as exc:
-                log_event(
-                    "QDRANT_INDEX_ENSURE_FAILED",
-                    document_id=document_id,
-                    k=k,
-                    error=str(exc)[:300],
-                )
-
         def _fn(client: QdrantClient):
             # client.search() was removed in qdrant_client >= 1.7.x
             # Use query_points() which is the current stable API
@@ -528,7 +590,7 @@ class QdrantResilience:
                 collection_name=QDRANT_COLLECTION,
                 query=query_vector,
                 limit=k,
-                with_payload=True,
+                with_payload=list(payload_fields) if payload_fields else True,
                 with_vectors=False,
             )
             if query_filter is not None:
@@ -630,6 +692,9 @@ class QdrantResilience:
 
     def circuit_failure_count(self) -> int:
         return self._cb.failure_count
+
+    def collection_ready(self) -> bool:
+        return bool(COLLECTION_READY and self._payload_indexes_ready)
 
 
 # ─────────────────────────── singleton ───────────────────────────────────────

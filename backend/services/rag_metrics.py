@@ -377,11 +377,31 @@ def coverage_ratio(
     evidences: Sequence[str],
     similarity_backend: SimilarityBackend,
     *,
-    threshold: float = 0.5,
+    threshold: float | None = None,
 ) -> float:
+    """Fraction of *units* that are covered by at least one *evidence*.
+
+    When *threshold* is ``None`` (the default) an adaptive threshold is
+    used: if the reference units are short keyword fragments (avg < 6
+    tokens) the threshold drops to **0.30** because short phrases
+    naturally produce lower ``support_score`` values when compared
+    against long evidence texts due to token-count asymmetry in the
+    Jaccard / F1 components.  For longer, sentence-level units the
+    classic 0.50 threshold is used.
+    """
     scores = coverage_scores(units, evidences, similarity_backend)
     if not scores:
         return 0.0
+
+    if threshold is None:
+        avg_unit_tokens = safe_divide(
+            sum(len(tokenize(u)) for u in units), len(units)
+        )
+        # Short keyword fragments (< 6 tokens) get a relaxed threshold
+        # because Jaccard/F1 are structurally low for short-vs-long
+        # comparisons.  Sentence-length units keep the strict threshold.
+        threshold = 0.30 if avg_unit_tokens < 6 else 0.50
+
     return safe_divide(sum(1 for score in scores if score >= threshold), len(scores))
 
 

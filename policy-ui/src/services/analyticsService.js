@@ -1,6 +1,6 @@
 import API from "./api";
 import { getDocumentInventory, loadAllPersistedChatStates } from "./chatService";
-import { loadAllRequests } from "./hrService";
+
 
 const STOP_WORDS = new Set([
   "the",
@@ -103,7 +103,7 @@ function buildUsers(records, requests) {
 
 export function buildAnalyticsSnapshot() {
   const chatRecords = loadAllPersistedChatStates();
-  const requests = loadAllRequests();
+  const requests = [];
   const queries = chatRecords.flatMap(({ userKey, state }) =>
     state.sessions.flatMap((session) =>
       session.messages

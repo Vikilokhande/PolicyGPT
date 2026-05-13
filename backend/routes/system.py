@@ -1,18 +1,11 @@
-import threading
-
 from fastapi import APIRouter, Depends, HTTPException
 from backend.models import User
 from backend.routes.auth import get_current_user
 
-from backend.core import validate_system, warm_runtime_dependencies
+from backend.core import validate_system
 from backend.core.rag import normalize_role
 
 router = APIRouter(tags=["system"])
-
-
-@router.on_event("startup")
-def warm_runtime():
-    threading.Thread(target=warm_runtime_dependencies, daemon=True).start()
 
 
 @router.get("/")

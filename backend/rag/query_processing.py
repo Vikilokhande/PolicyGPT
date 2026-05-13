@@ -54,6 +54,7 @@ def significant_terms(value: str):
 _AGGRESSIVE_LEAVE_EXPANSION_TERMS = {"carry", "forward", "encash", "encashment", "limit", "privilege", "entitlement"}
 _GENERIC_LEAVE_QUERY_TERMS = {"leave", "policy", "employee", "employees", "hr"}
 _LEAVE_EXPANSION_CONFIDENCE_THRESHOLD = 0.75
+_AUXILIARY_POLICY_TERMS = frozenset(getattr(config, "AUXILIARY_POLICY_TERMS", set()))
 
 
 def _allow_aggressive_leave_expansion(query_terms) -> bool:
@@ -77,40 +78,75 @@ def _leave_query_expansion_confidence(query_terms) -> float:
     return min(1.0, len(focused_terms) / 2.0)
 
 
-def expand_query_terms(query_terms):
-    expanded_terms = []
-    seen_terms = set()
-    required_policy_domains = set()
-    allow_aggressive_leave_expansion = _allow_aggressive_leave_expansion(query_terms)
+def _detect_policy_domains(query_terms) -> tuple[str, ...]:
+    domain_scores = {domain: 0 for domain in config.POLICY_DOMAIN_TERMS}
 
     for term in query_terms:
-        if term not in seen_terms:
-            expanded_terms.append(term)
-            seen_terms.add(term)
+        normalized_term = str(term or "").strip().lower()
+        if not normalized_term:
+            continue
 
-        expansions = config.QUERY_EXPANSION_MAP.get(term, ())
-        for expanded_term in expansions:
-            if (
-                not allow_aggressive_leave_expansion
-                and term == "leave"
-                and expanded_term not in {"hr", "policy", "employee"}
-            ):
-                continue
-            if (
-                not allow_aggressive_leave_expansion
-                and term in {"leave", "vacation", "holiday", "holidays", "maternity", "types"}
-                and expanded_term in _AGGRESSIVE_LEAVE_EXPANSION_TERMS
-            ):
-                continue
-            if expanded_term not in seen_terms:
-                expanded_terms.append(expanded_term)
-                seen_terms.add(expanded_term)
-
+        matched_direct_domain = False
         for domain, domain_terms in config.POLICY_DOMAIN_TERMS.items():
-            if term in domain_terms or any(expanded_term in domain_terms for expanded_term in expansions):
-                required_policy_domains.add(domain)
+            if normalized_term in domain_terms:
+                domain_scores[domain] += 3
+                matched_direct_domain = True
 
-    return tuple(expanded_terms), tuple(sorted(required_policy_domains))
+        if matched_direct_domain:
+            continue
+
+        for expansion in config.QUERY_EXPANSION_MAP.get(normalized_term, ()):
+            normalized_expansion = str(expansion or "").strip().lower()
+            if not normalized_expansion:
+                continue
+            for domain, domain_terms in config.POLICY_DOMAIN_TERMS.items():
+                if normalized_expansion in domain_terms:
+                    domain_scores[domain] += 1
+
+    best_score = max(domain_scores.values(), default=0)
+    if best_score <= 0:
+        return ()
+
+    detected_domains = [
+        domain
+        for domain, score in domain_scores.items()
+        if score == best_score
+    ]
+    return tuple(sorted(detected_domains))
+
+
+def expand_query_terms(query_terms):
+    # Domain-scoped expansion: only expand terms within the SAME detected policy
+    # domain to prevent cross-domain pollution (e.g., HR terms in security queries).
+    original_terms = list(dict.fromkeys(query_terms))
+    expanded_terms = []
+    required_policy_domains = set(_detect_policy_domains(query_terms))
+    allow_aggressive_leave = _allow_aggressive_leave_expansion(original_terms)
+
+    # Only expand if we detected a clear domain; expansion stays within that domain
+    if required_policy_domains:
+        allowed_expansion_terms = set()
+        for domain in required_policy_domains:
+            allowed_expansion_terms.update(config.POLICY_DOMAIN_TERMS.get(domain, frozenset()))
+
+        seen = set(original_terms)
+        for term in query_terms:
+            for expansion in config.QUERY_EXPANSION_MAP.get(term, ()):
+                if expansion not in seen and expansion in allowed_expansion_terms:
+                    if (
+                        "hr" in required_policy_domains
+                        and not allow_aggressive_leave
+                        and expansion in _AGGRESSIVE_LEAVE_EXPANSION_TERMS
+                    ):
+                        continue
+                    expanded_terms.append(expansion)
+                    seen.add(expansion)
+                    if len(expanded_terms) >= 5:
+                        break
+            if len(expanded_terms) >= 5:
+                break
+
+    return tuple(original_terms + expanded_terms), tuple(sorted(required_policy_domains))
 
 
 def _flexible_phrase_match(terms, normalized_text: str, *, gap_limit: int = 2) -> bool:
@@ -271,6 +307,24 @@ def build_query_profile(question: str):
             main_keywords.append(fallback_terms[0])
 
     main_keywords = tuple(dict.fromkeys(main_keywords))
+    prioritized_keyword_terms = tuple(
+        dict.fromkeys(
+            term
+            for term in (
+                *specific_focus_terms,
+                *main_keywords,
+                *original_focus_terms,
+                *ranked_terms,
+            )
+            if term and term not in config.QUERY_STOPWORDS
+        )
+    )
+    strict_keyword_terms = tuple(
+        term
+        for term in prioritized_keyword_terms
+        if term not in _AUXILIARY_POLICY_TERMS
+    )
+    keyword_terms = strict_keyword_terms or prioritized_keyword_terms
     asks_applicability = bool(
         re.search(r"\b(apply|applies|applicability|scope|eligible|eligibility)\b", normalized_question)
         or normalized_question.startswith("who does")
@@ -331,6 +385,8 @@ def build_query_profile(question: str):
         "specific_focus_terms": specific_focus_terms,
         "specific_focus_term_set": frozenset(specific_focus_terms),
         "main_keywords": main_keywords,
+        "keyword_terms": keyword_terms,
+        "keyword_term_set": frozenset(keyword_terms),
         "domain_hint": domain_hint,
         "asks_applicability": asks_applicability,
         "asks_reason": asks_reason,

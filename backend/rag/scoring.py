@@ -57,7 +57,8 @@ def ranking_keywords(profile):
         dict.fromkeys(
             term
             for term in (
-                profile.get("anchor_terms")
+                profile.get("keyword_terms")
+                or profile.get("anchor_terms")
                 or profile.get("original_focus_terms")
                 or profile.get("ranked_terms")
                 or profile.get("query_terms")
@@ -254,7 +255,7 @@ def section_relevance_score(profile, page_text: str, source_text: str) -> int:
         "overview",
         "privilege",
     )
-    medium_priority_terms = ("policy", "scope", "purpose")
+    medium_priority_terms = ("scope", "purpose")
     low_priority_terms = ("carry forward", "annual",)
 
     for term in high_priority_terms:
@@ -271,7 +272,7 @@ def section_relevance_score(profile, page_text: str, source_text: str) -> int:
         elif term in page_text:
             section_score += 12
         if term in source_text:
-            section_score += 8
+            section_score += 6
 
     for term in low_priority_terms:
         if term in leading_text:
@@ -312,7 +313,7 @@ def matched_policy_domains(profile, source_text: str, page_text: str):
 
 
 def quick_keyword_score(profile, document) -> int:
-    effective_terms = profile["ranked_terms"] or profile["query_terms"]
+    effective_terms = profile.get("keyword_terms") or profile["ranked_terms"] or profile["query_terms"]
 
     if not effective_terms:
         return 0
@@ -345,8 +346,8 @@ def quick_keyword_score(profile, document) -> int:
 
 
 def detailed_keyword_score(profile, document) -> int:
-    effective_terms = profile["ranked_terms"] or profile["query_terms"]
-    effective_term_set = profile["ranked_term_set"] or profile["query_term_set"]
+    effective_terms = profile.get("keyword_terms") or profile["ranked_terms"] or profile["query_terms"]
+    effective_term_set = profile.get("keyword_term_set") or profile["ranked_term_set"] or profile["query_term_set"]
 
     if not effective_term_set:
         return 0

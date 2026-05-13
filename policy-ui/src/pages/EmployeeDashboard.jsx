@@ -5,8 +5,7 @@ import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
 import Modal from "../ui/Modal";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
-import VoiceAssistantLauncher from "../voice/VoiceAssistantLauncher";
-import { createHrRequest, getRequestsForUser } from "../services/hrService";
+import { createHrRequest, fetchAllRequests } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
 const EmployeeUpload = lazy(() => import("./EmployeeUpload"));
@@ -30,12 +29,19 @@ export default function EmployeeDashboard() {
   const { startNewChat } = assistant;
 
   useEffect(() => {
-    if (!user) {
+    if (!user || !token) {
       return;
     }
 
-    setRequests(getRequestsForUser(user));
-  }, [user]);
+    fetchAllRequests(token)
+      .then((data) => setRequests(data))
+      .catch((err) => {
+        console.error("[EmployeeDashboard] HR requests load failed:", err?.message);
+        setRequests([]);
+        if (err?.isAuthError) return;
+        assistant.pushToast?.("Could not load HR requests. Please try again.", "error");
+      });
+  }, [user, token]);
 
   useEffect(() => {
     if (!user?.id || !token) {
@@ -75,15 +81,16 @@ export default function EmployeeDashboard() {
     navigate("/employee/chat");
   }
 
-  function handleCreateRequest(payload) {
-    createHrRequest({
-      ...payload,
-      user,
-    });
-
-    setRequests(getRequestsForUser(user));
-    assistant.pushToast("Your HR request has been submitted.");
-    navigate("/employee/requests");
+  async function handleCreateRequest(payload) {
+    try {
+      await createHrRequest(payload, token);
+      const data = await fetchAllRequests(token);
+      setRequests(data);
+      assistant.pushToast("Your HR request has been submitted.");
+      navigate("/employee/requests");
+    } catch {
+      assistant.pushToast("Failed to submit request.", "error");
+    }
   }
 
   const sidebarSections = [
@@ -100,7 +107,10 @@ export default function EmployeeDashboard() {
     },
   ];
 
-  const accountItems = [{ label: "Profile", to: "/employee/profile", icon: "UserRound" }];
+  const accountItems = [
+    { label: "Voice Assistant", to: "/voice", icon: "AudioLines", className: "sidebarLinkVoice" },
+    { label: "Profile", to: "/employee/profile", icon: "UserRound" },
+  ];
 
   return (
     <>
@@ -172,7 +182,7 @@ export default function EmployeeDashboard() {
             <Route path="upload" element={<Navigate to="../chat" replace />} />
             <Route
               path="requests"
-              element={<EmployeeRequestsPage requests={filteredRequests} />}
+              element={<EmployeeRequestsPage token={token} />}
             />
             <Route
               path="hr-contact"
@@ -213,7 +223,6 @@ export default function EmployeeDashboard() {
       </Modal>
 
       <ToastViewport toasts={assistant.toasts} />
-      <VoiceAssistantLauncher onClick={() => navigate("/voice")} />
     </>
   );
 }

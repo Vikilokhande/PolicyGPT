@@ -97,8 +97,8 @@ def resolved_source_link(document, document_record=None):
     return document.metadata.get("source_url") or None
 
 
-def document_details(document, db: Session | None = None):
-    return document_details_with_options(document, db=db, with_highlight=True)
+def document_details(document, db: Session | None = None, *, highlight_text: str = ""):
+    return document_details_with_options(document, db=db, with_highlight=True, highlight_text=highlight_text)
 
 
 def _safe_float(value) -> float:
@@ -152,7 +152,7 @@ def _ranked_source_entries(documents, db: Session | None = None):
     return sorted(ranked_sources.values(), key=lambda item: item["ranking_key"], reverse=True)
 
 
-def document_details_with_options(document, db: Session | None = None, with_highlight: bool = True):
+def document_details_with_options(document, db: Session | None = None, with_highlight: bool = True, *, highlight_text: str = ""):
     if not document:
         return {
             "document_name": None,
@@ -170,7 +170,7 @@ def document_details_with_options(document, db: Session | None = None, with_high
             highlighted_pdf_path, highlight_boxes = create_highlighted_pdf(
                 document.metadata.get("source", ""),
                 document.metadata.get("page", 0),
-                document.page_content,
+                highlight_text or document.page_content,
             )
         except Exception:
             highlighted_pdf_path, highlight_boxes = None, []
@@ -192,13 +192,27 @@ def sources_payload(documents, db: Session | None = None):
     top_source = ranked_sources[0]
     if top_source.get("page") is None:
         return []
-    return [top_source["line"]]
+    details = document_details_with_options(top_source.get("document"), db=db, with_highlight=False)
+    document_id = str(details.get("document_id") or "").strip()
+    source_link = str(details.get("source_link") or "").strip()
+    file_url = f"/documents/{document_id}/file" if document_id else ""
+    return [
+        {
+            "document_name": str(top_source.get("document_name") or "").strip(),
+            "page": top_source.get("page"),
+            "document_id": document_id,
+            "line": str(top_source.get("line") or "").strip(),
+            "source_link": source_link,
+            "highlighted_pdf_path": str(details.get("highlighted_pdf_path") or source_link or file_url).strip(),
+            "file_url": file_url,
+        }
+    ]
 
 
 def response_headers(details, sources):
     return {
         "X-Document-Name": details["document_name"] or "",
-        "X-Document-Id": "",
+        "X-Document-Id": str(details.get("document_id") or ""),
         "X-Page-Number": str(details["page_number"] or ""),
         "X-Highlighted-Pdf-Path": details["highlighted_pdf_path"] or "",
         "X-Source-Link": details["source_link"] or "",

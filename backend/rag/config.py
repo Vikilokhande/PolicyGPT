@@ -6,17 +6,18 @@ from threading import RLock
 RAG_LOG_PATH = Path("rag.log")
 VECTOR_DB_DIR = "vector_db"
 VECTOR_COLLECTION_NAME = os.getenv("QDRANT_COLLECTION_NAME", "documents")
-TOP_K_CANDIDATES = max(int(os.getenv("TOP_K_CANDIDATES", "10")), 3)
-TOP_K_RESULTS = max(int(os.getenv("TOP_K_RESULTS", "5")), 3)
+TOP_K_CANDIDATES = min(max(int(os.getenv("TOP_K_CANDIDATES", "12")), 3), 12)
+TOP_K_RESULTS = max(int(os.getenv("TOP_K_RESULTS", "3")), 3)
 RETRIEVAL_FALLBACK_TOP_K = max(
-    int(os.getenv("RETRIEVAL_FALLBACK_TOP_K", str(max(TOP_K_CANDIDATES * 2, 20)))),
+    int(os.getenv("RETRIEVAL_FALLBACK_TOP_K", str(TOP_K_CANDIDATES))),
     TOP_K_CANDIDATES,
 )
+RETRIEVAL_FALLBACK_TOP_K = min(RETRIEVAL_FALLBACK_TOP_K, 12)
 RAW_VECTOR_LOG_LIMIT = 10
 VECTOR_SNAPSHOT_PAGE_SIZE = max(int(os.getenv("VECTOR_SNAPSHOT_PAGE_SIZE", "1000")), 100)
 MIN_VECTOR_RESULTS_TO_KEEP = max(int(os.getenv("MIN_VECTOR_RESULTS_TO_KEEP", "3")), 1)
 MAX_VECTOR_RESULTS_TO_KEEP = max(
-    int(os.getenv("MAX_VECTOR_RESULTS_TO_KEEP", "5")),
+    int(os.getenv("MAX_VECTOR_RESULTS_TO_KEEP", "8")),
     MIN_VECTOR_RESULTS_TO_KEEP,
 )
 PRIMARY_DOCUMENT_SEARCH_K = max(
@@ -42,15 +43,18 @@ DOCUMENT_SCOPE_HINT_SIMILARITY_THRESHOLD = min(
 LEXICAL_SIMILARITY_DIVISOR = max(float(os.getenv("LEXICAL_SIMILARITY_DIVISOR", "200")), 1.0)
 LEXICAL_TOP_DOCUMENTS = 8
 LEXICAL_TOP_CHUNKS_PER_DOCUMENT = 12
-HYBRID_LEXICAL_LIMIT = max(int(os.getenv("HYBRID_LEXICAL_LIMIT", str(RETRIEVAL_FALLBACK_TOP_K))), TOP_K_CANDIDATES)
+HYBRID_LEXICAL_LIMIT = max(
+    int(os.getenv("HYBRID_LEXICAL_LIMIT", str(min(RETRIEVAL_FALLBACK_TOP_K, 12)))),
+    TOP_K_RESULTS,
+)
 HYBRID_MIN_STRONG_RESULTS = max(int(os.getenv("HYBRID_MIN_STRONG_RESULTS", str(MIN_VECTOR_RESULTS_TO_KEEP))), 1)
 HYBRID_BM25_K1 = max(float(os.getenv("HYBRID_BM25_K1", "1.5")), 0.1)
 HYBRID_BM25_B = min(max(float(os.getenv("HYBRID_BM25_B", "0.75")), 0.0), 1.0)
-HYBRID_VECTOR_WEIGHT = min(max(float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.48")), 0.0), 1.0)
-HYBRID_BM25_WEIGHT = min(max(float(os.getenv("HYBRID_BM25_WEIGHT", "0.26")), 0.0), 1.0)
-HYBRID_RRF_WEIGHT = min(max(float(os.getenv("HYBRID_RRF_WEIGHT", "0.14")), 0.0), 1.0)
-HYBRID_EXACT_MATCH_WEIGHT = min(max(float(os.getenv("HYBRID_EXACT_MATCH_WEIGHT", "0.07")), 0.0), 1.0)
-HYBRID_POLICY_BOOST_WEIGHT = min(max(float(os.getenv("HYBRID_POLICY_BOOST_WEIGHT", "0.03")), 0.0), 1.0)
+HYBRID_VECTOR_WEIGHT = min(max(float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.62")), 0.0), 1.0)
+HYBRID_BM25_WEIGHT = min(max(float(os.getenv("HYBRID_BM25_WEIGHT", "0.06")), 0.0), 1.0)
+HYBRID_RRF_WEIGHT = min(max(float(os.getenv("HYBRID_RRF_WEIGHT", "0.10")), 0.0), 1.0)
+HYBRID_EXACT_MATCH_WEIGHT = min(max(float(os.getenv("HYBRID_EXACT_MATCH_WEIGHT", "0.10")), 0.0), 1.0)
+HYBRID_POLICY_BOOST_WEIGHT = min(max(float(os.getenv("HYBRID_POLICY_BOOST_WEIGHT", "0.005")), 0.0), 1.0)
 HYBRID_COMPLETENESS_WEIGHT = min(max(float(os.getenv("HYBRID_COMPLETENESS_WEIGHT", "0.02")), 0.0), 1.0)
 DOCUMENT_REPEAT_PENALTY = min(max(float(os.getenv("DOCUMENT_REPEAT_PENALTY", "0.05")), 0.0), 0.2)
 CONTEXT_SENTENCE_DEDUPE_THRESHOLD = min(
@@ -59,7 +63,9 @@ CONTEXT_SENTENCE_DEDUPE_THRESHOLD = min(
 )
 VECTOR_DB_LOCK = RLock()
 VECTOR_CACHE_VERSION = 0
-RETRIEVAL_PIPELINE_CACHE_VERSION = 10  # bumped after hybrid retrieval, retry expansion, reranking, and context-merging updates (2026-04-24)
+RETRIEVAL_PIPELINE_CACHE_VERSION = 11  # bumped after persisted BM25 index lifecycle, sync hardening, and reranking fixes (2026-05-07)
+BM25_INDEX_PATH = Path(os.getenv("BM25_INDEX_PATH", "backend/rag/bm25_index.json")).resolve()
+BM25_REBUILD_WAIT_SECONDS = max(float(os.getenv("BM25_REBUILD_WAIT_SECONDS", "15.0")), 1.0)
 VECTOR_SYNC_VALIDATED = False
 VECTOR_FILTERS_BROKEN = False
 MANAGEMENT_ROLE_ALIASES = {"management", "admin", "hr"}
@@ -75,20 +81,25 @@ POLICY_PRIORITY_TERMS = {
     "expenses",
     "forward",
     "hr",
+    "disciplinary",
     "leave",
     "limit",
     "maternity",
     "maximum",
     "minimum",
+    "noncompliance",
+    "security",
     "policy",
     "privilege",
     "reimbursement",
     "travel",
+    "violated",
 }
 POLICY_PRIORITY_PHRASES = (
     "carry forward",
     "carry forward limit",
     "conveyance reimbursement",
+    "disciplinary action",
     "domestic travel",
     "expense reimbursement",
     "employee policy",
@@ -102,16 +113,35 @@ POLICY_PRIORITY_PHRASES = (
     "loss of pay",
     "maternity leave",
     "maximum leave",
+    "non compliance",
+    "non-compliance",
     "prior approval",
     "prior consent",
     "privilege leave",
     "purpose of",
+    "security policy",
     "travel allowance",
     "travel reimbursement",
     "unused casual",
     "unused sick",
     "unused leave",
+    "violated policy",
 )
+AUXILIARY_POLICY_TERMS = {
+    "company",
+    "compliance",
+    "employee",
+    "employees",
+    "governance",
+    "guidance",
+    "manual",
+    "organization",
+    "organizations",
+    "policies",
+    "policy",
+    "procedure",
+    "procedures",
+}
 DOCUMENT_PRIORITY_HINTS = {
     "leave": ("leave policy", "leave_policy", "leave and holiday policy", "holiday policy"),
     "password": ("security policy", "securitypolicy", "password policy", "security", "credentials"),
@@ -195,18 +225,33 @@ QUERY_EXPANSION_MAP = {
 POLICY_DOMAIN_TERMS = {
     "hr": frozenset(
         {
+            "application",
+            "approval",
             "attendance",
+            "balance",
+            "balances",
+            "casual",
             "carry",
+            "consent",
             "employee",
             "employees",
+            "encashment",
+            "exhausted",
             "forward",
             "holiday",
             "holidays",
             "hr",
+            "lapse",
             "leave",
+            "lop",
             "maternity",
+            "pay",
             "payroll",
             "privilege",
+            "salary",
+            "sick",
+            "unplanned",
+            "unused",
             "vacation",
         }
     ),
@@ -369,16 +414,16 @@ FOCUS_PHRASE_GENERIC_TERMS = {
     "many",
     "number",
 }
-RETRIEVAL_EMPTY_MESSAGE = "Not found in document"
-NO_RELEVANT_INFORMATION_MESSAGE = "Not found in document"
+RETRIEVAL_EMPTY_MESSAGE = "Answer not found in provided context"
+NO_RELEVANT_INFORMATION_MESSAGE = "Answer not found in provided context"
 SMALL_TALK_REDIRECT_MESSAGE = "Hello! Please ask a document-related question."
 MIN_COMBINED_SCORE_THRESHOLD = min(
-    max(float(os.getenv("MIN_COMBINED_SCORE_THRESHOLD", "0.35")), 0.0),
+    max(float(os.getenv("MIN_COMBINED_SCORE_THRESHOLD", "0.25")), 0.0),
     1.0,
 )
-MIN_VECTOR_SIMILARITY = min(max(float(os.getenv("MIN_VECTOR_SIMILARITY", "0.60")), 0.0), 1.0)
-MIN_RELEVANT_ANSWER_SCORE = min(max(float(os.getenv("MIN_RELEVANT_ANSWER_SCORE", "0.45")), 0.0), 1.0)
-VECTOR_SEARCH_TIMEOUT_SECONDS = max(float(os.getenv("VECTOR_SEARCH_TIMEOUT_SECONDS", "8.0")), 0.1)
+MIN_VECTOR_SIMILARITY = min(max(float(os.getenv("MIN_VECTOR_SIMILARITY", "0.42")), 0.0), 1.0)
+MIN_RELEVANT_ANSWER_SCORE = min(max(float(os.getenv("MIN_RELEVANT_ANSWER_SCORE", "0.48")), 0.0), 1.0)
+VECTOR_SEARCH_TIMEOUT_SECONDS = max(float(os.getenv("VECTOR_SEARCH_TIMEOUT_SECONDS", "6.0")), 0.1)
 QUERY_VECTOR_TIMEOUT_SECONDS = max(float(os.getenv("QUERY_VECTOR_TIMEOUT_SECONDS", "8.0")), 0.1)
 RECURSIVE_REFINEMENT_TIMEOUT_SECONDS = max(
     float(os.getenv("RECURSIVE_REFINEMENT_TIMEOUT_SECONDS", "1.0")),
@@ -405,11 +450,11 @@ DOCUMENT_RUNTIME_CACHE_TTL_SECONDS = max(int(os.getenv("DOCUMENT_RUNTIME_CACHE_T
 VECTOR_INFO_CACHE_TTL_SECONDS = max(int(os.getenv("VECTOR_INFO_CACHE_TTL_SECONDS", "300")), 60)
 ANSWER_CACHE_TTL_SECONDS = max(int(os.getenv("ANSWER_CACHE_TTL_SECONDS", "21600")), 60)
 ANSWER_CACHE_MAX_ITEMS = max(int(os.getenv("ANSWER_CACHE_MAX_ITEMS", "512")), 32)
-MAX_VECTOR_RESULTS = max(int(os.getenv("MAX_VECTOR_RESULTS", "5")), 1)
+MAX_VECTOR_RESULTS = max(int(os.getenv("MAX_VECTOR_RESULTS", "8")), 1)
 MAX_RERANK_CANDIDATES = max(int(os.getenv("MAX_RERANK_CANDIDATES", str(TOP_K_CANDIDATES))), TOP_K_RESULTS)
-FINAL_CONTEXT_CHUNKS = max(3, min(int(os.getenv("FINAL_CONTEXT_CHUNKS", str(min(TOP_K_RESULTS, 5)))), 5))
+FINAL_CONTEXT_CHUNKS = max(3, min(int(os.getenv("FINAL_CONTEXT_CHUNKS", str(min(TOP_K_RESULTS, 3)))), 3))
 MAX_CONTEXT_CHUNKS = FINAL_CONTEXT_CHUNKS
-MIN_SEMANTIC_RELEVANCE = min(max(float(os.getenv("MIN_SEMANTIC_RELEVANCE", "0.5")), 0.0), 1.0)
+MIN_SEMANTIC_RELEVANCE = min(max(float(os.getenv("MIN_SEMANTIC_RELEVANCE", "0.20")), 0.0), 1.0)
 NEAR_DUPLICATE_SIMILARITY_THRESHOLD = min(
     max(float(os.getenv("NEAR_DUPLICATE_SIMILARITY_THRESHOLD", "0.95")), 0.80),
     0.999,
@@ -425,22 +470,91 @@ RERANKER_MODEL_NAME = (
     os.getenv("RAG_RERANKER_MODEL_NAME", "cross-encoder/ms-marco-MiniLM-L-6-v2").strip()
     or "cross-encoder/ms-marco-MiniLM-L-6-v2"
 )
+RERANKER_MODEL_PATH = str(os.getenv("RAG_RERANKER_MODEL_PATH", "") or "").strip()
+RERANK_STABLE_MARGIN = min(max(float(os.getenv("RERANK_STABLE_MARGIN", "0.12")), 0.01), 0.5)
+SEMANTIC_CHUNK_GROUP_SIMILARITY = min(
+    max(float(os.getenv("SEMANTIC_CHUNK_GROUP_SIMILARITY", "0.75")), 0.5),
+    0.99,
+)
+REFINEMENT_SEMANTIC_SIMILARITY = min(
+    max(float(os.getenv("REFINEMENT_SEMANTIC_SIMILARITY", "0.70")), 0.5),
+    0.99,
+)
+CHUNK_MIN_MEANINGFUL_TOKENS = max(int(os.getenv("CHUNK_MIN_MEANINGFUL_TOKENS", "15")), 5)
+CHUNK_MIN_SEMANTIC_DENSITY = min(
+    max(float(os.getenv("CHUNK_MIN_SEMANTIC_DENSITY", "0.32")), 0.05),
+    1.0,
+)
+RELEVANCE_DENSITY_MIN = min(
+    max(float(os.getenv("RELEVANCE_DENSITY_MIN", "0.045")), 0.005),
+    1.0,
+)
+RELEVANCE_DENSITY_RELAXED_MIN = min(
+    max(float(os.getenv("RELEVANCE_DENSITY_RELAXED_MIN", "0.025")), 0.0),
+    1.0,
+)
+STRICT_SEMANTIC_MAX_CANDIDATES = max(
+    int(os.getenv("STRICT_SEMANTIC_MAX_CANDIDATES", str(min(TOP_K_CANDIDATES, 12)))),
+    TOP_K_RESULTS,
+)
+ANSWER_TOPIC_SIMILARITY_MIN = min(
+    max(float(os.getenv("ANSWER_TOPIC_SIMILARITY_MIN", "0.45")), 0.1),
+    1.0,
+)
 RERANKER_ALLOW_DOWNLOAD = str(os.getenv("RAG_RERANKER_ALLOW_DOWNLOAD", "false")).strip().lower() in {
     "1",
     "true",
     "yes",
 }
 LEXICAL_FALLBACK_LIMIT = max(int(os.getenv("LEXICAL_FALLBACK_LIMIT", "20")), 1)
-CONTEXT_MAX_PROMPT_TOKENS = max(int(os.getenv("CONTEXT_MAX_PROMPT_TOKENS", "1200")), 256)
-CONTEXT_PREVIEW_CHARS = max(int(os.getenv("CONTEXT_PREVIEW_CHARS", "300")), 100)
-RETRIEVAL_WARNING_MS = max(float(os.getenv("RETRIEVAL_WARNING_MS", "3000")), 500.0)
+CONTEXT_MAX_PROMPT_TOKENS = max(int(os.getenv("CONTEXT_MAX_PROMPT_TOKENS", "3000")), 256)
+CONTEXT_PREVIEW_CHARS = max(int(os.getenv("CONTEXT_PREVIEW_CHARS", "500")), 100)
+RETRIEVAL_WARNING_MS = max(float(os.getenv("RETRIEVAL_WARNING_MS", "5000")), 500.0)
 RETRIEVAL_TIMEOUT_SECONDS = max(float(os.getenv("RETRIEVAL_TIMEOUT_SECONDS", "3")), 1.0)
 RETRIEVAL_CACHE_TTL_SECONDS = max(int(os.getenv("RETRIEVAL_CACHE_TTL_SECONDS", "300")), 30)
 QUERY_RESULT_CACHE_TTL_SECONDS = max(int(os.getenv("QUERY_RESULT_CACHE_TTL_SECONDS", "300")), 30)
 QUERY_RESULT_CACHE_MAX_ITEMS = max(int(os.getenv("QUERY_RESULT_CACHE_MAX_ITEMS", "256")), 32)
 POLL_RESPONSE_CACHE_TTL_SECONDS = max(float(os.getenv("POLL_RESPONSE_CACHE_TTL_SECONDS", "2")), 0.5)
 LLM_TIMEOUT_SECONDS = max(float(os.getenv("LLM_TIMEOUT_SECONDS", "25")), 1.0)
-LLM_MAX_OUTPUT_TOKENS = max(int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "300")), 128)
-# Keep generation grounded while allowing complete policy prose.
-LLM_TEMPERATURE = 0.2
+LLM_MAX_OUTPUT_TOKENS = max(int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "600")), 128)
+# Lower temperature for strict policy grounding; higher tokens for complete answers.
+LLM_TEMPERATURE = 0.1
 LLM_TOP_P = 1.0
+
+# ── Dynamic retrieval tuning ────────────────────────────────────────
+# Generic / broad queries (e.g. "company mission") use fewer candidates.
+DYNAMIC_TOP_K_GENERIC = min(max(int(os.getenv("DYNAMIC_TOP_K_GENERIC", "10")), 3), 12)
+# Precise / numeric queries (e.g. "how many sick days") use fewer, sharper candidates.
+DYNAMIC_TOP_K_PRECISE = min(max(int(os.getenv("DYNAMIC_TOP_K_PRECISE", "8")), 5), 12)
+DYNAMIC_TOP_K_BROAD = min(max(int(os.getenv("DYNAMIC_TOP_K_BROAD", "12")), DYNAMIC_TOP_K_GENERIC), 12)
+
+# ── Hybrid retrieval gate thresholds ────────────────────────────────
+# Candidates must pass at least one of these gates to survive fusion.
+MIN_KEYWORD_SCORE_GATE = min(max(float(os.getenv("MIN_KEYWORD_SCORE_GATE", "0.4")), 0.0), 1.0)
+MIN_VECTOR_SIMILARITY_GATE = min(max(float(os.getenv("MIN_VECTOR_SIMILARITY_GATE", "0.45")), 0.0), 1.0)
+
+# ── Grounding validation ────────────────────────────────────────────
+# Minimum cosine similarity between answer and context for grounding.
+GROUNDING_SEMANTIC_SIMILARITY_MIN = min(
+    max(float(os.getenv("GROUNDING_SEMANTIC_SIMILARITY_MIN", "0.55")), 0.1),
+    1.0,
+)
+MIN_KEYWORD_SCORE_THRESHOLD = min(
+    max(float(os.getenv("MIN_KEYWORD_SCORE_THRESHOLD", os.getenv("MIN_KEYWORD_SCORE_GATE", "0.40"))), 0.0),
+    1.0,
+)
+MIN_VECTOR_SIMILARITY_THRESHOLD = min(
+    max(float(os.getenv("MIN_VECTOR_SIMILARITY_THRESHOLD", os.getenv("MIN_VECTOR_SIMILARITY_GATE", "0.45"))), 0.0),
+    1.0,
+)
+MIN_KEYWORD_SCORE_GATE = MIN_KEYWORD_SCORE_THRESHOLD
+MIN_VECTOR_SIMILARITY_GATE = MIN_VECTOR_SIMILARITY_THRESHOLD
+SEMANTIC_DUPLICATE_THRESHOLD = min(
+    max(float(os.getenv("SEMANTIC_DUPLICATE_THRESHOLD", "0.92")), 0.5),
+    0.999,
+)
+RERANK_CROSS_ENCODER_WEIGHT = min(max(float(os.getenv("RERANK_CROSS_ENCODER_WEIGHT", "0.70")), 0.0), 1.0)
+RERANK_VECTOR_WEIGHT = min(max(float(os.getenv("RERANK_VECTOR_WEIGHT", "0.20")), 0.0), 1.0)
+RERANK_KEYWORD_WEIGHT = min(max(float(os.getenv("RERANK_KEYWORD_WEIGHT", "0.10")), 0.0), 1.0)
+STREAM_TARGET_CHUNK_SIZE = max(int(os.getenv("STREAM_TARGET_CHUNK_SIZE", "1")), 1)
+DYNAMIC_TOP_K_PRECISE = min(max(int(os.getenv("DYNAMIC_TOP_K_PRECISE", "8")), DYNAMIC_TOP_K_GENERIC), 12)

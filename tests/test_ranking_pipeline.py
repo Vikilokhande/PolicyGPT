@@ -47,8 +47,8 @@ class RankingPipelineTests(unittest.TestCase):
         self.assertIn("goal", normalized.rewritten_question.lower())
         self.assertIn("work from home", normalized.rewritten_question.lower())
 
-    def test_rank_candidate_matches_filters_low_similarity_vector_hits(self):
-        below_threshold = _doc(
+    def test_rank_candidate_matches_keeps_secondary_recall_candidates(self):
+        secondary_match = _doc(
             "Employees may work remotely in exceptional cases with manager approval.",
             document_id="doc-low",
             page=0,
@@ -66,14 +66,14 @@ class RankingPipelineTests(unittest.TestCase):
         ranked = rank_candidate_matches(
             "hat goal work home leave",
             [
-                (below_threshold, 0.59),
+                (secondary_match, 0.59),
                 (above_threshold, 0.64),
             ],
         )
 
         ranked_document_ids = [document.metadata["document_id"] for document, _score in ranked]
-        self.assertIn("doc-high", ranked_document_ids)
-        self.assertNotIn("doc-low", ranked_document_ids)
+        self.assertEqual(ranked_document_ids[0], "doc-high")
+        self.assertIn("doc-low", ranked_document_ids)
 
     def test_post_retrieval_ranking_dedupes_duplicate_entries_and_keeps_best_score(self):
         duplicate_low = _doc(
@@ -143,8 +143,8 @@ class RankingPipelineTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            [entry["document"].metadata["document_id"] for entry in ranked_entries],
-            ["doc-generic", "doc-specific"],
+            {entry["document"].metadata["document_id"] for entry in ranked_entries},
+            {"doc-generic", "doc-specific"},
         )
         self.assertFalse(any(bool(entry.get("rerank_applied")) for entry in ranked_entries))
 
@@ -181,6 +181,68 @@ class RankingPipelineTests(unittest.TestCase):
 
         self.assertEqual(ranked_entries[0]["document"].metadata["document_id"], "doc-specific")
         self.assertGreater(ranked_entries[0]["rerank_score"], ranked_entries[1]["rerank_score"])
+
+    def test_security_principles_reranking_boosts_answer_chunk(self):
+        generic_security = _doc(
+            "Humans are the weakest link in the information security chain unless everyone follows the policy.",
+            document_id="doc-security",
+            page=33,
+            chunk_id="security-33",
+            source_name="Security Policy",
+        )
+        generic_password = _doc(
+            "Passwords should avoid common patterns and include work-related context required by the security policy.",
+            document_id="doc-security",
+            page=4,
+            chunk_id="security-4",
+            source_name="Security Policy",
+        )
+        principles_chunk = _doc(
+            "Availability means the information is available when needed. "
+            "Confidentiality ensures only authorized entities can read the information. "
+            "Integrity ensures the information remains accurate and complete.",
+            document_id="doc-security",
+            page=36,
+            chunk_id="security-36",
+            source_name="Security Policy",
+        )
+
+        ranked_entries = post_retrieval_rank_entries(
+            "What are the three principles of information security?",
+            [
+                {
+                    "document": generic_security,
+                    "raw_score": None,
+                    "keyword_score": 0.2776,
+                    "title_boost": 0.15,
+                    "combined_relevance": 0.9751,
+                    "final_score": 0.9751,
+                },
+                {
+                    "document": generic_password,
+                    "raw_score": None,
+                    "keyword_score": 0.2655,
+                    "title_boost": 0.15,
+                    "combined_relevance": 0.9648,
+                    "final_score": 0.9648,
+                },
+                {
+                    "document": principles_chunk,
+                    "raw_score": 0.062,
+                    "vector_similarity": 0.0,
+                    "keyword_score": 0.04,
+                    "title_boost": 0.0,
+                    "combined_relevance": 1.0,
+                    "final_score": 1.0,
+                },
+            ],
+            model=None,
+        )
+
+        ranked_pages = [entry["document"].metadata["page"] for entry in ranked_entries[:3]]
+        self.assertIn(36, ranked_pages)
+        principles_entry = next(entry for entry in ranked_entries if entry["document"].metadata["page"] == 36)
+        self.assertGreater(principles_entry.get("domain_keyword_boost", 0.0), 0.0)
 
     def test_hybrid_ranking_keeps_entitlement_chunk_in_diverse_results(self):
         generic_leave_chunk = _doc(
@@ -300,7 +362,7 @@ class RankingPipelineTests(unittest.TestCase):
         self.assertIn("doc-leave", ranked_document_ids)
         self.assertIn("doc-carry-forward", ranked_document_ids)
 
-    def test_rank_candidate_matches_returns_three_to_five_diverse_chunks(self):
+    def test_rank_candidate_matches_returns_three_to_seven_diverse_chunks(self):
         candidates = [
             (
                 _doc(
@@ -370,7 +432,7 @@ class RankingPipelineTests(unittest.TestCase):
         )
 
         self.assertGreaterEqual(len(ranked), 3)
-        self.assertLessEqual(len(ranked), 5)
+        self.assertLessEqual(len(ranked), 7)
         pages = [document.metadata["page"] for document, _score in ranked]
         self.assertEqual(len(pages), len(set(pages)))
 

@@ -3,6 +3,14 @@ import re
 from .config import RETRIEVAL_EMPTY_MESSAGE
 from .query_processing import build_query_profile
 
+# Lazy import to avoid circular dependency at module load time
+_sentence_selection = None
+def _get_sentence_selection():
+    global _sentence_selection
+    if _sentence_selection is None:
+        from . import sentence_selection as _mod
+        _sentence_selection = _mod
+    return _sentence_selection
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _NUMERIC_QUERY_RE = re.compile(r"\b(how many|number|days|count)\b", flags=re.IGNORECASE)
@@ -88,7 +96,7 @@ def concise_answer_text(answer_text: str, *, max_sentences: int = 2) -> str:
         cleaned_lines.append(line)
 
     cleaned_answer = " ".join(cleaned_lines).strip() or normalized_answer
-    cleaned_answer = re.sub(r"^answer(?:\s+\d+)?:\s*", "", cleaned_answer, flags=re.IGNORECASE).strip()
+    cleaned_answer = re.sub(r"^(?:final\s+answer|answer)(?:\s+\d+)?:\s*", "", cleaned_answer, flags=re.IGNORECASE).strip()
 
     while True:
         updated_answer = _REDUNDANT_ANSWER_PREFIX_RE.sub("", cleaned_answer).strip()
@@ -98,6 +106,15 @@ def concise_answer_text(answer_text: str, *, max_sentences: int = 2) -> str:
 
     sentences = _split_sentences(cleaned_answer)
     if sentences:
+        # ── Truncation guard ─────────────────────────────────────────
+        # Drop incomplete trailing fragment (ends mid-sentence without
+        # terminal punctuation, e.g. "for the purpose of")
+        ss = _get_sentence_selection()
+        if len(sentences) > 1 and ss.is_truncated_sentence(sentences[-1]):
+            sentences = sentences[:-1]
+        elif len(sentences) == 1 and ss.is_truncated_sentence(sentences[0]):
+            # Single sentence that's truncated — keep but flag
+            pass  # caller's truncation repair will handle
         cleaned_answer = " ".join(sentences[:max_sentences]).strip()
 
     return _clean_text(cleaned_answer)
@@ -296,6 +313,10 @@ def build_summary_points(answer_text: str, *, max_points: int = 3) -> list[str]:
         "not found.",
         "not found in documents",
         "not found in documents.",
+        "answer not found in provided context",
+        "answer not found in provided context.",
+        "not specified in the provided policy context",
+        "not specified in the provided policy context.",
         RETRIEVAL_EMPTY_MESSAGE.lower(),
     }:
         return [
@@ -325,7 +346,16 @@ def format_answer_section(
     index: int,
     total_questions: int,
 ) -> str:
-    normalized_answer = concise_answer_text(answer_text) or "Not found in document."
+    normalized_answer = concise_answer_text(answer_text) or RETRIEVAL_EMPTY_MESSAGE
+    # ── Final truncation guard ────────────────────────────────────────
+    ss = _get_sentence_selection()
+    if normalized_answer != RETRIEVAL_EMPTY_MESSAGE and ss.is_truncated_sentence(normalized_answer):
+        # Attempt to complete from source_lines context if available
+        context_text = " ".join(str(line) for line in source_lines if line)
+        if context_text:
+            repaired = ss.complete_truncated_answer(normalized_answer, context_text)
+            if repaired != normalized_answer:
+                normalized_answer = repaired
     answer_label = "Answer:" if total_questions == 1 else f"Answer {index}:"
     cleaned_source_lines = [_clean_text(line) for line in source_lines if _clean_text(line)]
     parts = [answer_label, normalized_answer]

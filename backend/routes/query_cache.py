@@ -1,13 +1,16 @@
 import logging
 import re
+from fastapi import Request
 
 from backend.core import document_details_with_options, log_event, response_headers, retrieve_documents, sources_payload
 from backend.models import User
 from backend.rag import config as rag_config
 from backend.rag.cache_utils import should_bypass_cache_for_question
 from backend.rag.context_compression import compress_context_for_question, estimate_tokens
+from backend.rag.logging_utils import pop_log_context, push_log_context
 from backend.rag.query_normalizer import normalize_query_for_retrieval
 from backend.rag.question_utils import split_questions
+from backend.rag.request_cache import request_cache_scope
 from backend.rag.source_resolver import resolve_question_sources
 from backend.services.runtime_cache import TTLRuntimeCache, build_runtime_cache_key
 
@@ -329,41 +332,21 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
         )
     docs = scoped_docs
     questions = split_questions(question) or [question.strip()]
-    question_docs_map: dict[str, list] = {}
+    question_docs_map: dict[str, list] = {
+        item: list(docs or [])
+        for item in questions
+    }
     if len(questions) > 1:
-        per_question_documents = []
-        per_question_diagnostics = []
-        for item in questions:
-            item_docs, item_diagnostics = retrieve_documents(
-                item,
-                user_role,
-                scope=scope,
-                document_id=document_id,
-                user_id=str(current_user.id),
-                tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
-                include_diagnostics=True,
-            )
-            item_docs = enforce_scope_before_generation(
-                item_docs,
-                scope=scope,
-                document_id=document_id,
-                user_id=str(current_user.id),
-            )
-            question_docs_map[item] = list(item_docs or [])
-            per_question_documents.append(item_docs)
-            per_question_diagnostics.append(
-                {
-                    "question": item[:200],
-                    "retrieved_chunks": len(item_docs or []),
-                    "vector_search_called": bool((item_diagnostics or {}).get("vector_search_called")),
-                }
-            )
-
-        merged_question_docs = _merge_unique_documents(*per_question_documents)
-        if merged_question_docs:
-            docs = merged_question_docs
         retrieval_diagnostics = dict(retrieval_diagnostics or {})
-        retrieval_diagnostics["per_question_retrieval"] = per_question_diagnostics
+        retrieval_diagnostics["per_question_retrieval"] = [
+            {
+                "question": item[:200],
+                "retrieved_chunks": len(question_docs_map.get(item) or []),
+                "vector_search_called": bool((retrieval_diagnostics or {}).get("vector_search_called")),
+                "reused_request_retrieval": True,
+            }
+            for item in questions
+        ]
     _safe_log_event(
         "final_doc_ids_used",
         question=question[:200],
@@ -430,6 +413,13 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
     return {
         "docs": docs,
         "retrieval_called": True,
+        "request_cache_key": query_execution_cache_key(
+            user_id=current_user.id,
+            user_role=user_role,
+            question=question,
+            scope=scope,
+            document_id=document_id,
+        ),
         "cache_identity": cache_identity,
         "source_signature": document_source_signature(docs),
         "primary_doc": primary_doc,
@@ -449,11 +439,35 @@ def build_query_execution_payload(*, question: str, current_user: User, user_rol
     }
 
 
+def _request_payload_cache_key(*, request: Request | None, cache_key: str) -> str:
+    if request is None:
+        return ""
+    return str(cache_key or "").strip()
+
+
+def _get_request_cached_payload(*, request: Request | None, cache_key: str):
+    if request is None:
+        return None
+    cached_payload = getattr(getattr(request, "state", None), "retrieval_result", None)
+    if not isinstance(cached_payload, dict):
+        return None
+    if str(cached_payload.get("request_cache_key") or "").strip() != _request_payload_cache_key(request=request, cache_key=cache_key):
+        return None
+    return dict(cached_payload)
+
+
+def _set_request_cached_payload(*, request: Request | None, payload):
+    if request is None:
+        return
+    setattr(request.state, "retrieval_result", dict(payload or {}))
+
+
 def empty_query_execution_payload() -> dict[str, object]:
     details = document_details_with_options(None, db=None, with_highlight=False)
     return {
         "docs": [],
         "retrieval_called": False,
+        "request_cache_key": "",
         "cache_identity": {},
         "source_signature": [],
         "primary_doc": None,
@@ -480,7 +494,31 @@ def empty_query_execution_payload() -> dict[str, object]:
     }
 
 
-def get_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str):
+def get_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str, request: Request | None = None):
+    question_id = str(getattr(getattr(request, "state", None), "question_id", "") or "")
+
+    def _trace_token():
+        return push_log_context(
+            correlation_id=question_id,
+            question_id=question_id,
+            scope=str(scope or "").strip().lower(),
+            document_id=str(document_id or "").strip(),
+            user_id=str(current_user.id),
+        )
+
+    cache_key = query_execution_cache_key(
+        user_id=current_user.id,
+        user_role=user_role,
+        question=question,
+        scope=scope,
+        document_id=document_id,
+    )
+    request_cached_payload = _get_request_cached_payload(request=request, cache_key=cache_key)
+    if request_cached_payload is not None:
+        request_cached_payload["cache_hit"] = True
+        request_cached_payload["request_cache_hit"] = True
+        return request_cached_payload
+
     if should_bypass_cache_for_question(question):
         _safe_log_event(
             "query_execution_cache_bypassed",
@@ -491,26 +529,25 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
             reason="interrogative_question",
             question=question[:200],
         )
-        return build_query_execution_payload(
-            question=question,
-            current_user=current_user,
-            user_role=user_role,
-            scope=scope,
-            document_id=document_id,
-        )
+        trace_token = _trace_token()
+        try:
+            with request_cache_scope():
+                payload = build_query_execution_payload(
+                    question=question,
+                    current_user=current_user,
+                    user_role=user_role,
+                    scope=scope,
+                    document_id=document_id,
+                )
+        finally:
+            pop_log_context(trace_token)
+        _set_request_cached_payload(request=request, payload=payload)
+        return payload
 
-    cache_key = query_execution_cache_key(
-        user_id=current_user.id,
-        user_role=user_role,
-        question=question,
-        scope=scope,
-        document_id=document_id,
-    )
     cached_payload = QUERY_EXECUTION_CACHE.get(cache_key)
     if cached_payload is not None:
         cached_payload = dict(cached_payload)
         invalidation_reason = ""
-        current_source_signature = None
         cache_identity = dict(cached_payload.get("cache_identity") or {})
         if not cache_identity:
             invalidation_reason = "cache_identity_missing"
@@ -523,25 +560,15 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
                 invalidation_reason = "cache_identity_scope_mismatch"
             elif str(cache_identity.get("document_id")) != str(document_id or "").strip():
                 invalidation_reason = "cache_identity_document_mismatch"
-        try:
-            current_docs, _current_diagnostics = retrieve_documents(
+
+        # Skip expensive revalidation retrieval — trust cache if identity checks pass
+        # and basic content checks are satisfied.
+        if not invalidation_reason:
+            invalidation_reason = query_execution_cache_invalidation_reason(
                 question,
-                user_role,
-                scope=scope,
-                document_id=document_id,
-                user_id=str(current_user.id),
-                tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
-                include_diagnostics=True,
+                cached_payload,
+                current_source_signature=None,  # skip source signature comparison
             )
-            current_source_signature = document_source_signature(current_docs)
-            if not invalidation_reason:
-                invalidation_reason = query_execution_cache_invalidation_reason(
-                    question,
-                    cached_payload,
-                    current_source_signature=current_source_signature,
-                )
-        except Exception:
-            invalidation_reason = "revalidation_failed"
 
         retrieval_called = bool(cached_payload.get("retrieval_called"))
         vector_search_called = bool((cached_payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
@@ -561,18 +588,25 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
 
         if not invalidation_reason:
             cached_payload["cache_hit"] = True
+            _set_request_cached_payload(request=request, payload=cached_payload)
             return cached_payload
 
-    payload = build_query_execution_payload(
-        question=question,
-        current_user=current_user,
-        user_role=user_role,
-        scope=scope,
-        document_id=document_id,
-    )
+    trace_token = _trace_token()
+    try:
+        with request_cache_scope():
+            payload = build_query_execution_payload(
+                question=question,
+                current_user=current_user,
+                user_role=user_role,
+                scope=scope,
+                document_id=document_id,
+            )
+    finally:
+        pop_log_context(trace_token)
     if payload.get("cacheable"):
         QUERY_EXECUTION_CACHE.set(cache_key, payload)
     payload = dict(payload)
+    _set_request_cached_payload(request=request, payload=payload)
     retrieval_called = bool(payload.get("retrieval_called"))
     vector_search_called = bool((payload.get("retrieval_diagnostics") or {}).get("vector_search_called"))
     if not retrieval_called:
@@ -602,10 +636,7 @@ def get_query_execution_payload(*, question: str, current_user: User, user_role:
     return payload
 
 
-def get_cached_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str):
-    if should_bypass_cache_for_question(question):
-        return None
-
+def get_cached_query_execution_payload(*, question: str, current_user: User, user_role: str, scope: str, document_id: str, request: Request | None = None):
     cache_key = query_execution_cache_key(
         user_id=current_user.id,
         user_role=user_role,
@@ -613,6 +644,13 @@ def get_cached_query_execution_payload(*, question: str, current_user: User, use
         scope=scope,
         document_id=document_id,
     )
+    request_cached_payload = _get_request_cached_payload(request=request, cache_key=cache_key)
+    if request_cached_payload is not None and list(request_cached_payload.get("docs") or []):
+        return request_cached_payload
+
+    if should_bypass_cache_for_question(question):
+        return None
+
     cached_payload = QUERY_EXECUTION_CACHE.get(cache_key)
     if cached_payload is None:
         return None
@@ -634,18 +672,5 @@ def get_cached_query_execution_payload(*, question: str, current_user: User, use
         return None
     if str(cache_identity.get("document_id")) != str(document_id or "").strip():
         return None
-    try:
-        current_docs, _current_diagnostics = retrieve_documents(
-            question,
-            user_role,
-            scope=scope,
-            document_id=document_id,
-            user_id=str(current_user.id),
-            tenant_id=str(getattr(current_user, 'tenant_id', None) or 'default'),
-            include_diagnostics=True,
-        )
-        if not list(current_docs or []):
-            return None
-    except Exception:
-        return None
+    _set_request_cached_payload(request=request, payload=cached_payload)
     return cached_payload

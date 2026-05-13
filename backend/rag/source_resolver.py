@@ -1,9 +1,9 @@
 import time
 from concurrent.futures import Executor
 
+from .chunk_quality import question_chunk_similarity
 from .query_processing import build_query_profile
 from .logging_utils import log_pipeline_trace
-from .scoring import keyword_overlap_score, normalized_source_name
 
 
 def _group_sources(documents):
@@ -36,14 +36,17 @@ def _safe_float(value) -> float:
         return 0.0
 
 
-def _document_group_rank(document, profile) -> tuple[float, float]:
+def _document_group_rank(question: str, document, profile) -> tuple[float, float]:
     metadata = getattr(document, "metadata", {}) or {}
     rerank_score = metadata.get("final_score", metadata.get("selection_score", metadata.get("rerank_score", metadata.get("cross_encoder_score"))))
     score = metadata.get("score", metadata.get("final_score", metadata.get("combined_relevance", metadata.get("cross_encoder_score", 0.0))))
-    lexical_score = keyword_overlap_score(profile, document)
+    semantic_score = max(
+        _safe_float(metadata.get("question_semantic_similarity")),
+        float(question_chunk_similarity(question, document) or 0.0),
+    )
     return (
         _safe_float(rerank_score) if rerank_score is not None else -1.0,
-        max(_safe_float(score), float(lexical_score)),
+        max(_safe_float(score), semantic_score),
     )
 
 
@@ -56,13 +59,9 @@ def resolve_question_sources(question: str, documents, *, max_sources: int = 1) 
         rerank_score = -1.0
         score = 0.0
         for document in group["documents"]:
-            document_rerank_score, document_score = _document_group_rank(document, profile)
+            document_rerank_score, document_score = _document_group_rank(question, document, profile)
             rerank_score = max(rerank_score, document_rerank_score)
             score = max(score, document_score)
-
-        normalized_name = normalized_source_name(group["documents"][0]) if group["documents"] else ""
-        if normalized_name and any(term in normalized_name for term in profile.get("ranked_terms", ())):
-            score += 0.25
 
         ranked_groups.append((rerank_score, score, index, group))
 

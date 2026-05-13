@@ -1,14 +1,19 @@
 import math
 import re
 from collections import defaultdict
-from functools import lru_cache
-from pathlib import Path
 
 from langchain_core.documents import Document as LangChainDocument
 
 from . import config
+from .chunk_quality import (
+    chunk_quality_report,
+    compress_chunk_text,
+    same_page_or_section,
+    select_semantic_cluster,
+    semantic_chunk_similarity,
+)
 from .diversity import text_similarity
-from .logging_utils import log_pipeline_trace
+from .logging_utils import log_event, log_pipeline_trace
 from .normalization import cached_normalize_text
 from .query_processing import build_query_profile, phrase_match_size
 from .scoring import detailed_keyword_score, keyword_overlap_score, normalized_source_name
@@ -133,34 +138,6 @@ def _chunk_similarity(document) -> float:
         return 0.0
 
 
-@lru_cache(maxsize=256)
-def _local_pdf_page_text(file_name: str, page_index: int) -> str:
-    normalized_file_name = str(file_name or "").strip()
-    if not normalized_file_name:
-        return ""
-
-    candidate_paths = [
-        Path("policies") / normalized_file_name,
-        Path("backend") / "temp" / normalized_file_name,
-    ]
-    source_path = next((path for path in candidate_paths if path.exists() and path.is_file()), None)
-    if source_path is None:
-        return ""
-
-    try:
-        try:
-            from pypdf import PdfReader
-        except Exception:
-            from PyPDF2 import PdfReader
-
-        reader = PdfReader(str(source_path))
-        if page_index < 0 or page_index >= len(reader.pages):
-            return ""
-        return " ".join(str(reader.pages[page_index].extract_text() or "").split()).strip()
-    except Exception:
-        return ""
-
-
 def _candidate_source_files(document) -> list[str]:
     metadata = getattr(document, "metadata", {}) or {}
     candidates = []
@@ -171,29 +148,10 @@ def _candidate_source_files(document) -> list[str]:
     return candidates
 
 
-def _expanded_context_text(question: str, document) -> str:
-    metadata = getattr(document, "metadata", {}) or {}
-    page_index = metadata.get("page")
-    if not isinstance(page_index, int):
-        return " ".join(str(getattr(document, "page_content", "") or "").split()).strip()
-
-    normalized_question = cached_normalize_text(question)
-    include_previous_page = bool(
-        page_index > 0
-        and re.search(r"\b(type|types|classification|available|entitlement|eligible|eligibility|calculated|joining|mid)\b", normalized_question)
-    )
-    candidate_page_indexes = ([page_index - 1] if include_previous_page else []) + [page_index]
-
-    for file_name in _candidate_source_files(document):
-        page_texts = [
-            _local_pdf_page_text(file_name, candidate_page_index)
-            for candidate_page_index in candidate_page_indexes
-        ]
-        page_texts = [page_text for page_text in page_texts if page_text]
-        if page_texts:
-            return "\n\n".join(page_texts)
-
-    return " ".join(str(getattr(document, "page_content", "") or "").split()).strip()
+def _expanded_context_text(document) -> str:
+    # Use the chunk's own text directly — no disk I/O.
+    # Previous implementation re-read PDFs from disk on every query, adding latency.
+    return compress_chunk_text(getattr(document, "page_content", "") or "")
 
 
 def _fit_complete_sentences(text: str, remaining_tokens: int) -> str:
@@ -223,7 +181,9 @@ def _group_documents_for_context(question: str, documents) -> tuple[list[dict[st
     removed_sentences = 0
 
     for document in documents or []:
-        expanded_text = _expanded_context_text(question, document)
+        if not bool(chunk_quality_report(document).get("accepted")):
+            continue
+        expanded_text = _expanded_context_text(document)
         if not expanded_text:
             continue
 
@@ -243,6 +203,8 @@ def _group_documents_for_context(question: str, documents) -> tuple[list[dict[st
             }
             grouped_map[group_key] = group
             grouped_sections.append(group)
+        elif not same_page_or_section(group["document"], document) and semantic_chunk_similarity(group["document"], document) < float(config.SEMANTIC_CHUNK_GROUP_SIMILARITY):
+            continue
 
         group["score"] = max(float(group["score"]), _document_score(question, document) + _chunk_similarity(document))
         chunk_id = _chunk_id(document)
@@ -293,6 +255,19 @@ def compress_context_for_question(
             _chunk_id(document),
         ),
     )
+    coherent_documents, rejected_documents = select_semantic_cluster(
+        question,
+        ranked_documents,
+        limit=max(1, min(len(ranked_documents), int(config.FINAL_CONTEXT_CHUNKS))),
+    )
+    if coherent_documents:
+        ranked_documents = coherent_documents
+    if rejected_documents:
+        log_event(
+            "SEMANTIC_GROUP_REJECT",
+            question=str(question or "")[:200],
+            rejected_chunks=rejected_documents[: min(10, len(rejected_documents))],
+        )
     grouped_sections, merged_sentence_duplicates = _group_documents_for_context(question, ranked_documents)
     selected_sections = []
     selected_chunk_keys = set()

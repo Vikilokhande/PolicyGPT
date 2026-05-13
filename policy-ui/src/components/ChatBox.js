@@ -3,6 +3,25 @@ import { useAuth } from "../context/AuthContext";
 import { askPolicyQuestion } from "../services/policyService";
 import PdfPreview from "./PdfPreview";
 
+function getSourceLabel(source) {
+  if (typeof source === "string") {
+    return source.split(/[\\/]/).pop() || source;
+  }
+
+  if (source && typeof source === "object") {
+    const value =
+      source.document_name ||
+      source.documentName ||
+      source.title ||
+      source.name ||
+      source.source ||
+      "";
+    return value ? String(value).split(/[\\/]/).pop() || String(value) : "Document";
+  }
+
+  return "Document";
+}
+
 export default function ChatBox({ history, onHistoryChange, selectedQuestion }) {
   const { user } = useAuth();
   const [question, setQuestion] = useState("");
@@ -130,9 +149,9 @@ export default function ChatBox({ history, onHistoryChange, selectedQuestion }) 
                 <p>{entry.answer || "Thinking..."}</p>
                 {entry.sources?.length ? (
                   <div className="sourceList">
-                    {entry.sources.map((source) => (
-                      <span key={`${entry.id}-${source}`} className="sourceTag">
-                        {source.split(/[\\/]/).pop()}
+                    {entry.sources.map((source, index) => (
+                      <span key={`${entry.id}-${getSourceLabel(source)}-${index}`} className="sourceTag">
+                        {getSourceLabel(source)}
                       </span>
                     ))}
                   </div>

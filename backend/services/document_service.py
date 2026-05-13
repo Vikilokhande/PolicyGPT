@@ -1,10 +1,16 @@
 import logging
 from datetime import datetime, timezone
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.db import SessionLocal
 from backend.models import Document
+from backend.services.document_ingestion_runtime import (
+    log_ingestion_trace,
+    multi_resource_lock,
+    new_ingestion_request_id,
+)
 from backend.services.document_runtime_cache import (
     invalidate_document_runtime_cache,
     refresh_document_runtime_cache,
@@ -116,47 +122,109 @@ def upsert_document(
     file_size: int = 0,
     embedding_model: str | None = None,
     vector_collection: str | None = None,
+    document_hash: str | None = None,
+    tenant_id: str = "default",
+    request_id: str | None = None,
+    source: str = "document_service",
     db: Session | None = None,
 ):
     owns_session = db is None
     session = db or SessionLocal()
+    trace_request_id = str(request_id or new_ingestion_request_id())
 
     try:
         normalized_url = url or ""
-        document = (
-            session.query(Document)
-            .filter(Document.filename == filename)
-            .first()
-        )
+        normalized_hash = str(document_hash or "").strip() or None
+        normalized_tenant_id = str(tenant_id or "default").strip() or "default"
+        lock_resources = [filename]
+        if normalized_hash:
+            lock_resources.append(normalized_hash)
 
-        if document is None:
-            document = Document(
-                filename=filename,
-                original_filename=original_filename,
-                url=normalized_url,
-                storage_backend=storage_backend,
-                local_source_path=local_source_path,
-                embedding_status=normalize_document_status(embedding_status),
-                uploaded_by=uploaded_by,
-                document_type=document_type,
-                file_size=file_size,
-                embedding_model=embedding_model,
-                vector_collection=vector_collection,
+        with multi_resource_lock(
+            scope="document-registration",
+            resources=lock_resources,
+            timeout_seconds=10.0,
+            session=session,
+        ):
+            existing_document = (
+                session.query(Document)
+                .filter(Document.filename == filename)
+                .first()
             )
-            session.add(document)
-        else:
-            document.original_filename = original_filename
-            document.url = normalized_url
-            document.storage_backend = storage_backend
-            document.local_source_path = local_source_path
-            document.embedding_status = normalize_document_status(embedding_status)
-            document.uploaded_by = uploaded_by
-            document.document_type = document_type
-            document.file_size = file_size
-            if embedding_model is not None:
-                document.embedding_model = embedding_model
-            if vector_collection is not None:
-                document.vector_collection = vector_collection
+
+            hash_match = None
+            if normalized_hash:
+                hash_match = (
+                    session.query(Document)
+                    .filter(Document.document_hash == normalized_hash)
+                    .order_by(Document.id.asc())
+                    .first()
+                )
+
+            session.execute(
+                text(
+                    "INSERT INTO policy_documents ("
+                    "filename, original_filename, supabase_url, storage_backend, local_source_path, "
+                    "uploaded_by, document_type, file_size, embedding_status, chunk_count, "
+                    "embedding_model, vector_collection, tenant_id, document_hash"
+                    ") VALUES ("
+                    ":filename, :original_filename, :url, :storage_backend, :local_source_path, "
+                    ":uploaded_by, :document_type, :file_size, :embedding_status, 0, "
+                    ":embedding_model, :vector_collection, :tenant_id, :document_hash"
+                    ") "
+                    "ON DUPLICATE KEY UPDATE "
+                    "id = LAST_INSERT_ID(id), "
+                    "original_filename = VALUES(original_filename), "
+                    "supabase_url = VALUES(supabase_url), "
+                    "storage_backend = VALUES(storage_backend), "
+                    "local_source_path = VALUES(local_source_path), "
+                    "uploaded_by = VALUES(uploaded_by), "
+                    "document_type = VALUES(document_type), "
+                    "file_size = VALUES(file_size), "
+                    "embedding_status = VALUES(embedding_status), "
+                    "embedding_model = COALESCE(VALUES(embedding_model), embedding_model), "
+                    "vector_collection = COALESCE(VALUES(vector_collection), vector_collection), "
+                    "tenant_id = COALESCE(VALUES(tenant_id), tenant_id), "
+                    "document_hash = COALESCE(VALUES(document_hash), document_hash)"
+                ),
+                {
+                    "filename": filename,
+                    "original_filename": original_filename,
+                    "url": normalized_url,
+                    "storage_backend": storage_backend,
+                    "local_source_path": local_source_path,
+                    "uploaded_by": uploaded_by,
+                    "document_type": document_type,
+                    "file_size": int(file_size or 0),
+                    "embedding_status": normalize_document_status(embedding_status),
+                    "embedding_model": embedding_model,
+                    "vector_collection": vector_collection,
+                    "tenant_id": normalized_tenant_id,
+                    "document_hash": normalized_hash,
+                },
+            )
+            document_id = session.execute(text("SELECT LAST_INSERT_ID()")).scalar()
+            document = (
+                session.query(Document)
+                .filter(Document.id == int(document_id))
+                .first()
+            )
+            if document is None:
+                raise RuntimeError(f"Document upsert did not return a row for {filename}")
+
+            log_ingestion_trace(
+                request_id=trace_request_id,
+                document_id=str(getattr(document, "id", "") or ""),
+                filename=filename,
+                document_hash=normalized_hash or "",
+                operation_type="document_upsert",
+                source=source,
+                existing_doc_found=existing_document is not None,
+                insert_attempted=True,
+                insert_skipped=existing_document is not None,
+                hash_match_document_id=str(getattr(hash_match, "id", "") or ""),
+                hash_match_filename=str(getattr(hash_match, "filename", "") or ""),
+            )
 
         if owns_session:
             session.commit()
@@ -191,6 +259,8 @@ def update_document_record(
     chunk_count=_UNSET,
     embedding_model=_UNSET,
     vector_collection=_UNSET,
+    document_hash=_UNSET,
+    tenant_id=_UNSET,
     db: Session | None = None,
 ):
     owns_session = db is None
@@ -227,6 +297,10 @@ def update_document_record(
             document.embedding_model = embedding_model
         if vector_collection is not _UNSET:
             document.vector_collection = vector_collection
+        if document_hash is not _UNSET:
+            document.document_hash = str(document_hash or "").strip() or None
+        if tenant_id is not _UNSET:
+            document.tenant_id = str(tenant_id or "default").strip() or "default"
 
         if owns_session:
             session.commit()

@@ -22,6 +22,8 @@ from .normalization import normalize_document_id
 from .vector_adapter import get_vector_store_adapter
 
 _VECTOR_INFO_CACHE = {"expires_at": 0.0, "value": None}
+_EMBEDDINGS_LOCK = threading.RLock()
+_EMBEDDINGS_INSTANCE = None
 
 # ── TTL-based Qdrant client pool ────────────────────────────────────────────
 # We deliberately do NOT use @lru_cache on QdrantClient objects.
@@ -134,23 +136,33 @@ def _timed_similarity_search_with_score(vector_db, question: str, *, k: int, fil
     return results
 
 
-@lru_cache(maxsize=1)
 def get_embeddings():
+    global _EMBEDDINGS_INSTANCE
+    if _EMBEDDINGS_INSTANCE is not None:
+        return _EMBEDDINGS_INSTANCE
+
     model_name = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
-    try:
-        return HuggingFaceEmbeddings(model_name=model_name, model_kwargs={"local_files_only": True})
-    except Exception:
+    with _EMBEDDINGS_LOCK:
+        if _EMBEDDINGS_INSTANCE is not None:
+            return _EMBEDDINGS_INSTANCE
         try:
-            return HuggingFaceEmbeddings(model_name=model_name)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Embedding model could not be loaded. "
-                    "Check internet access or pre-download "
-                    f"{model_name} before using policy search."
-                ),
-            ) from exc
+            _EMBEDDINGS_INSTANCE = HuggingFaceEmbeddings(
+                model_name=model_name,
+                model_kwargs={"local_files_only": True},
+            )
+        except Exception:
+            try:
+                _EMBEDDINGS_INSTANCE = HuggingFaceEmbeddings(model_name=model_name)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Embedding model could not be loaded. "
+                        "Check internet access or pre-download "
+                        f"{model_name} before using policy search."
+                    ),
+                ) from exc
+        return _EMBEDDINGS_INSTANCE
 
 
 def embedding_model_name():
@@ -207,9 +219,20 @@ def vector_store_needs_rebuild():
 def vector_store_indexed_document_ids(vector_db=None) -> set[str]:
     try:
         active_vector_db = vector_db or get_retrieval_vector_db()
-        from .vector_adapter import get_vector_store_adapter
-        adapter = get_vector_store_adapter(active_vector_db)
-        records = adapter.get(limit=100000)
+        offset = None
+        records = {"metadatas": []}
+        while True:
+            points, next_offset = active_vector_db.scroll(
+                collection_name=config.VECTOR_COLLECTION_NAME,
+                limit=1000,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            records["metadatas"].extend((point.payload or {}) for point in (points or []))
+            if not points or next_offset is None or next_offset == offset:
+                break
+            offset = next_offset
     except Exception:
         return set()
 
@@ -225,9 +248,20 @@ def vector_store_indexed_document_ids(vector_db=None) -> set[str]:
 def vector_store_document_entry_counts(vector_db=None) -> dict[str, int]:
     try:
         active_vector_db = vector_db or get_retrieval_vector_db()
-        from .vector_adapter import get_vector_store_adapter
-        adapter = get_vector_store_adapter(active_vector_db)
-        records = adapter.get(limit=100000)
+        offset = None
+        records = {"metadatas": []}
+        while True:
+            points, next_offset = active_vector_db.scroll(
+                collection_name=config.VECTOR_COLLECTION_NAME,
+                limit=1000,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            records["metadatas"].extend((point.payload or {}) for point in (points or []))
+            if not points or next_offset is None or next_offset == offset:
+                break
+            offset = next_offset
     except Exception:
         return {}
 
@@ -284,7 +318,7 @@ def rebuild_vector_db():
         )
         
     vector_db = client
-    adapter = get_vector_store_adapter(vector_db)
+    adapter = get_vector_store_adapter()
     adapter.add_documents(chunks, ids=[str(chunk.metadata.get("chunk_id") or "") for chunk in chunks])
     
     persist_vector_db(vector_db)
@@ -303,6 +337,9 @@ def rebuild_vector_db():
     get_vector_metadata_keys_snapshot.cache_clear()
     get_vector_metadata_types_snapshot.cache_clear()
     get_vector_hierarchy_index.cache_clear()
+    from .bm25_index import rebuild_bm25_index
+
+    rebuild_bm25_index(reason="vector_store_rebuild")
     log_event("vector_store_rebuilt", chunk_count=len(chunks))
     return vector_db
 
@@ -376,7 +413,11 @@ def vector_collection_count(vector_db=None) -> int:
 
     try:
         active_vector_db = vector_db or get_vector_db()
-        collection_count = int(get_vector_store_adapter(active_vector_db).count())
+        count_result = active_vector_db.count(
+            collection_name=config.VECTOR_COLLECTION_NAME,
+            exact=True,
+        )
+        collection_count = int(count_result.count if hasattr(count_result, "count") else count_result)
         if vector_db is None:
             _VECTOR_INFO_CACHE["value"] = collection_count
             _VECTOR_INFO_CACHE["expires_at"] = now + float(config.VECTOR_INFO_CACHE_TTL_SECONDS)

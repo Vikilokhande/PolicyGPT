@@ -3,6 +3,25 @@ import PdfPreview from "./PdfPreview";
 import Header from "./Header";
 import ChatInput from "./ChatInput";
 
+function getSourceLabel(source) {
+  if (typeof source === "string") {
+    return source.split(/[\\/]/).pop() || source;
+  }
+
+  if (source && typeof source === "object") {
+    const value =
+      source.document_name ||
+      source.documentName ||
+      source.title ||
+      source.name ||
+      source.source ||
+      "";
+    return value ? String(value).split(/[\\/]/).pop() || String(value) : "Document";
+  }
+
+  return "Document";
+}
+
 function formatTime(value) {
   if (!value) {
     return "";
@@ -75,9 +94,9 @@ function Message({ message }) {
 
         {!isUser && message.sources?.length ? (
           <div className="messageSources">
-            {message.sources.map((source) => (
-              <span key={`${message.id}-${source}`} className="sourceChip">
-                {source.split(/[\\/]/).pop()}
+            {message.sources.map((source, index) => (
+              <span key={`${message.id}-${getSourceLabel(source)}-${index}`} className="sourceChip">
+                {getSourceLabel(source)}
               </span>
             ))}
           </div>

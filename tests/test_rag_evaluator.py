@@ -82,11 +82,28 @@ class RagEvaluatorTests(unittest.TestCase):
         self.assertIn("generation", result)
         self.assertIn("overall", result)
         self.assertIn("scores", result)
-        self.assertIsNone(result["generation"]["bleu"])
-        self.assertIsNone(result["generation"]["rouge_l"])
-        self.assertIsNone(result["generation"]["meteor"])
+        self.assertIsNotNone(result["generation"]["bleu"])
+        self.assertIsNotNone(result["generation"]["rouge_l"])
+        self.assertIsNotNone(result["generation"]["meteor"])
+        self.assertEqual(result["generation"]["text_reference_source"], "retrieved_context")
         self.assertIn("semantic_similarity", result["overall"])
         self.assertGreaterEqual(result["scores"]["rag_score"], 0.0)
+
+    def test_reference_optional_path_does_not_force_exact_match_penalty(self):
+        result = self.evaluator.evaluate(
+            {
+                "question": "How do I reset my password?",
+                "retrieved_chunks": [
+                    "Users must contact IT support to reset a forgotten password.",
+                    "All passwords must be at least 12 characters long.",
+                ],
+                "generated_answer": "Contact IT support to reset a forgotten password.",
+            }
+        )
+
+        self.assertEqual(result["overall"]["exact_match"], 0.0)
+        self.assertEqual(result["overall"]["reference_source"], "retrieved_context")
+        self.assertGreater(result["scores"]["semantic_accuracy_score"], 0.0)
 
 
 if __name__ == "__main__":

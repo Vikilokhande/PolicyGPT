@@ -1,0 +1,26 @@
+# ─────────────────────────────────────────────────────────
+# Ragas Evaluation Test Suite — Additional Dependencies
+# ─────────────────────────────────────────────────────────
+# Install with:  pip install -r tests/ragas/requirements.txt
+
+# Core testing
+pytest>=7.4.0
+python-dotenv>=1.0.0
+
+# HTTP client
+requests>=2.31.0
+
+# Ragas framework + metrics
+ragas>=0.1.10
+datasets>=2.14.0
+
+# LLM & Embeddings (LangChain wrappers for OpenRouter + HuggingFace)
+langchain-core>=0.1.0
+langchain-openai>=0.1.0
+langchain-huggingface>=0.0.3
+
+# PDF processing (for dataset generation)
+pypdf>=3.17.0
+
+# Sentence-transformers (local embeddings)
+sentence-transformers>=2.2.0

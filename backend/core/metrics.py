@@ -93,6 +93,8 @@ class MetricsCollector:
         self.queue_created            = 0
         self.queue_completed          = 0
         self.queue_failed             = 0
+        self.ingestion_attempts       = 0
+        self.ingestion_duplicates     = 0
 
         # ── process start ───────────────────────────────────────────────
         self._started_at              = time.time()
@@ -146,6 +148,14 @@ class MetricsCollector:
         with self._lock:
             self.queue_failed += 1
 
+    def record_ingestion_attempt(self) -> None:
+        with self._lock:
+            self.ingestion_attempts += 1
+
+    def record_ingestion_duplicate(self) -> None:
+        with self._lock:
+            self.ingestion_duplicates += 1
+
     # ─── snapshot ─────────────────────────────────────────────────────────
 
     def snapshot(self) -> dict:
@@ -170,6 +180,11 @@ class MetricsCollector:
                 if self.qdrant_calls > 0
                 else 0.0
             )
+            duplicate_rate = (
+                self.ingestion_duplicates / self.ingestion_attempts
+                if self.ingestion_attempts > 0
+                else 0.0
+            )
             return {
                 "uptime_s":                round(time.time() - self._started_at, 1),
                 "indexing": {
@@ -189,11 +204,17 @@ class MetricsCollector:
                     "total_calls":         self.embedding_calls,
                     "total_failures":      self.embedding_failures,
                     "latency_avg_ms":      round(avg_embed_ms, 2),
+                    "embedding_count":     self.embedding_calls,
                 },
                 "queue": {
                     "created":             self.queue_created,
                     "completed":           self.queue_completed,
                     "failed":              self.queue_failed,
+                },
+                "ingestion": {
+                    "attempts":            self.ingestion_attempts,
+                    "duplicates":          self.ingestion_duplicates,
+                    "duplicate_rate":      round(duplicate_rate, 4),
                 },
             }
 

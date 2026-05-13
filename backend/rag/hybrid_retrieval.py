@@ -6,11 +6,13 @@ from collections import Counter
 from functools import lru_cache
 
 from . import config
+from .bm25_index import accessible_bm25_documents, bm25_index_doc_count, bm25_index_status, rebuild_bm25_index
+from .context_utils import trace_log
 from .logging_utils import log_event
 from .normalization import cached_normalize_text, chunk_id_key, document_text, document_text_hash, normalize_document_id
 from .query_processing import build_query_profile
+from .request_cache import cache_miss_sentinel, get_cached, set_cached
 from .scoring import raw_score_relevance
-from .vector_store import accessible_snapshot_documents
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _SHORT_TERM_ALLOWLIST = {"hr", "it"}
@@ -81,6 +83,10 @@ def _query_terms(profile) -> tuple[str, ...]:
 def _phrase_terms(profile) -> tuple[str, ...]:
     phrases = []
     seen_phrases = set()
+    normalized_question = " ".join(str(profile.get("normalized_question") or "").lower().split()).strip()
+    if 1 < len(normalized_question.split()) <= 6:
+        phrases.append(normalized_question)
+        seen_phrases.add(normalized_question)
     for phrase in (
         profile.get("priority_phrases")
         or profile.get("focus_phrases")
@@ -91,7 +97,7 @@ def _phrase_terms(profile) -> tuple[str, ...]:
             continue
         phrases.append(normalized_phrase)
         seen_phrases.add(normalized_phrase)
-    return tuple(phrases[:8])
+    return tuple(phrases[:10])
 
 
 def _exact_query_hits(text: str, query_terms) -> int:
@@ -157,14 +163,47 @@ def _annotate_metadata(document, **metadata_updates):
     return document
 
 
+def _candidate_signature(candidates) -> tuple[tuple[str, object, str, float | None], ...]:
+    signature = []
+    for document, score in list(candidates or []):
+        metadata = getattr(document, "metadata", {}) or {}
+        signature.append(
+            (
+                normalize_document_id(metadata.get("document_id")),
+                metadata.get("page"),
+                chunk_id_key(document) or document_text_hash(document)[:24],
+                None if score is None else round(float(score or 0.0), 6),
+            )
+        )
+    return tuple(signature)
+
+
 def score_bm25_candidates(question: str, documents, *, limit: int | None = None):
     profile = build_query_profile(question)
     query_terms = _query_terms(profile)
+    candidate_documents = [document for document in documents or [] if document is not None and document_text(document)]
+    phrase_terms = _phrase_terms(profile)
+    scoped_doc_count = len(candidate_documents)
     if not query_terms:
+        log_event(
+            "BM25_RETRIEVAL_DEBUG",
+            question=str(question or "")[:200],
+            bm25_doc_count=scoped_doc_count,
+            bm25_query_tokens=[],
+            bm25_top_scores=[],
+            detail="no_query_terms",
+        )
         return []
 
-    candidate_documents = [document for document in documents or [] if document is not None and document_text(document)]
     if not candidate_documents:
+        log_event(
+            "BM25_RETRIEVAL_DEBUG",
+            question=str(question or "")[:200],
+            bm25_doc_count=0,
+            bm25_query_tokens=list(query_terms),
+            bm25_top_scores=[],
+            detail="no_candidate_documents",
+        )
         return []
 
     candidate_tokens = {
@@ -184,7 +223,6 @@ def score_bm25_candidates(question: str, documents, *, limit: int | None = None)
                 document_frequency[term] += 1
 
     bm25_scores = {}
-    phrase_terms = _phrase_terms(profile)
     for document in candidate_documents:
         key = _candidate_key(document)
         tokens = candidate_tokens.get(key) or ()
@@ -207,12 +245,15 @@ def score_bm25_candidates(question: str, documents, *, limit: int | None = None)
         candidate_text = _candidate_text(document)
         exact_hits = _exact_query_hits(candidate_text, query_terms)
         phrase_hits = _exact_phrase_hits(candidate_text, phrase_terms)
+        full_query_phrase_hit = int(bool(phrase_terms and phrase_terms[0] in cached_normalize_text(candidate_text)))
         policy_hits = _policy_keyword_hits(candidate_text)
         completeness = _context_completeness(candidate_text)
-        bm25_score += min(1.25, exact_hits * 0.18)
-        bm25_score += min(0.9, phrase_hits * 0.25)
-        bm25_score += min(0.45, policy_hits * 0.05)
-        bm25_score += completeness * 0.2
+        bm25_score += min(0.65, exact_hits * 0.10)
+        bm25_score += min(0.50, phrase_hits * 0.12)
+        bm25_score += full_query_phrase_hit * 0.14
+        # NOTE: policy_hits boost removed — generic policy term counting
+        # was inflating BM25 scores for semantically unrelated chunks.
+        bm25_score += completeness * 0.08
         bm25_scores[key] = bm25_score
 
     normalized_bm25_scores = _normalize_scores(bm25_scores)
@@ -229,9 +270,17 @@ def score_bm25_candidates(question: str, documents, *, limit: int | None = None)
             bm25_raw_score=round(float(bm25_scores.get(key, 0.0) or 0.0), 6),
             bm25_score=round(float(normalized_score), 6),
             normalized_bm25_score=round(float(normalized_score), 6),
+            keyword_score=round(
+                max(
+                    float((getattr(document, "metadata", {}) or {}).get("keyword_score", 0.0) or 0.0),
+                    min(0.15, float(normalized_score) * 0.15),
+                ),
+                6,
+            ),
             exact_query_term_hits=int(_exact_query_hits(candidate_text, query_terms)),
-            exact_phrase_hits=int(_exact_phrase_hits(candidate_text, _phrase_terms(profile))),
+            exact_phrase_hits=int(_exact_phrase_hits(candidate_text, phrase_terms)),
             policy_keyword_hits=int(_policy_keyword_hits(candidate_text)),
+            full_query_phrase_hit=int(bool(phrase_terms and phrase_terms[0] in cached_normalize_text(candidate_text))),
             context_completeness=round(float(_context_completeness(candidate_text)), 4),
             retrieval_channels=tuple(sorted({*(getattr(document, "metadata", {}) or {}).get("retrieval_channels", ()), "bm25"})),
             hybrid_seed_score=max(
@@ -247,6 +296,21 @@ def score_bm25_candidates(question: str, documents, *, limit: int | None = None)
             _candidate_key(item[0]),
         ),
     )
+    log_event(
+        "BM25_RETRIEVAL_DEBUG",
+        question=str(question or "")[:200],
+        bm25_doc_count=scoped_doc_count,
+        bm25_query_tokens=list(query_terms),
+        bm25_top_scores=[
+            {
+                "document_id": normalize_document_id((getattr(document, "metadata", {}) or {}).get("document_id")),
+                "page": (getattr(document, "metadata", {}) or {}).get("page"),
+                "bm25_raw_score": round(float((getattr(document, "metadata", {}) or {}).get("bm25_raw_score") or 0.0), 4),
+                "normalized_bm25_score": round(float((getattr(document, "metadata", {}) or {}).get("normalized_bm25_score") or 0.0), 4),
+            }
+            for document, _score in ranked_candidates[: min(5, len(ranked_candidates))]
+        ],
+    )
     return ranked_candidates[: int(limit or len(ranked_candidates))]
 
 
@@ -258,12 +322,48 @@ def retrieve_bm25_candidates(
     user_id: str = "",
     *,
     limit: int | None = None,
+    force_rebuild_on_empty: bool = True,
 ):
-    documents = accessible_snapshot_documents(tenant_id, scope, document_id, user_id)
-    return score_bm25_candidates(question, documents, limit=limit)
+    cache_key = (
+        f"bm25:{cached_normalize_text(question)}:"
+        f"{str(tenant_id or '').strip()}:{str(scope or '').strip()}:"
+        f"{str(document_id or '').strip()}:{str(user_id or '').strip()}:{int(limit or 0)}"
+    )
+    cache_miss = cache_miss_sentinel()
+    cached_value = get_cached(cache_key, cache_miss)
+    if cached_value is not cache_miss:
+        return list(cached_value)
+    documents = accessible_bm25_documents(tenant_id, scope, document_id, user_id)
+    ranked_candidates = score_bm25_candidates(question, documents, limit=limit)
+    if not ranked_candidates and force_rebuild_on_empty:
+        total_doc_count = bm25_index_doc_count()
+        if documents or total_doc_count <= 0:
+            log_event(
+                "BM25_ZERO_RESULTS_REBUILD",
+                question=str(question or "")[:200],
+                tenant_id=str(tenant_id or "").strip(),
+                scope=str(scope or "").strip(),
+                document_id=str(document_id or "").strip(),
+                user_id=str(user_id or "").strip(),
+                bm25_doc_count=len(documents),
+                bm25_index_status=bm25_index_status(),
+            )
+            rebuild_bm25_index(reason="zero_results_rebuild")
+            documents = accessible_bm25_documents(tenant_id, scope, document_id, user_id)
+            ranked_candidates = score_bm25_candidates(question, documents, limit=limit)
+    set_cached(cache_key, tuple(ranked_candidates))
+    return ranked_candidates
 
 
 def fuse_retrieval_candidates(question: str, vector_candidates, lexical_candidates, *, limit: int | None = None):
+    cache_key = (
+        f"hybrid_fusion:{cached_normalize_text(question)}:{int(limit or 0)}:"
+        f"{_candidate_signature(vector_candidates)}:{_candidate_signature(lexical_candidates)}"
+    )
+    cache_miss = cache_miss_sentinel()
+    cached_value = get_cached(cache_key, cache_miss)
+    if cached_value is not cache_miss:
+        return list(cached_value)
     profile = build_query_profile(question)
     query_terms = _query_terms(profile)
     phrase_terms = _phrase_terms(profile)
@@ -349,13 +449,22 @@ def fuse_retrieval_candidates(question: str, vector_candidates, lexical_candidat
             retrieval_channels.add("vector")
         if lexical_component > 0.0:
             retrieval_channels.add("bm25")
-        seed_score = max(fusion_score, vector_component, lexical_component)
+        seed_score = fusion_score
+        if vector_component <= 0.0 and lexical_component > 0.0:
+            seed_score = min(seed_score, 0.55)
 
         annotated_document = _annotate_metadata(
             document,
             raw_vector_score=entry.get("raw_vector_score"),
             normalized_vector_score=round(float(vector_component), 6),
             normalized_bm25_score=round(float(lexical_component), 6),
+            keyword_score=round(
+                max(
+                    float((getattr(document, "metadata", {}) or {}).get("keyword_score", 0.0) or 0.0),
+                    float(lexical_component),
+                ),
+                6,
+            ),
             hybrid_rrf_score=round(float(rrf_component), 6),
             hybrid_fusion_score=round(float(fusion_score), 6),
             hybrid_seed_score=round(float(seed_score), 6),
@@ -373,13 +482,58 @@ def fuse_retrieval_candidates(question: str, vector_candidates, lexical_candidat
             _candidate_key(item[0]),
         ),
     )
-    limited_candidates = fused_candidates[: int(limit or len(fused_candidates))]
+
+    # ── Dual-gate filter ─────────────────────────────────────────────
+    # Reject candidates where BOTH keyword and vector signals are weak.
+    # This prevents "pollution" from chunks that only matched through
+    # weak lexical overlap or a noisy vector embedding.
+    keyword_gate = float(config.MIN_KEYWORD_SCORE_THRESHOLD)
+    vector_gate = float(config.MIN_VECTOR_SIMILARITY_THRESHOLD)
+    gated_candidates = []
+    rejected_by_gate = 0
+    for document, score in fused_candidates:
+        metadata = getattr(document, "metadata", {}) or {}
+        kw_score = max(
+            float(metadata.get("keyword_score") or 0.0),
+            float(metadata.get("normalized_bm25_score") or 0.0),
+        )
+        vec_score = float(
+            metadata.get("vector_similarity", metadata.get("normalized_vector_score", 0.0)) or 0.0
+        )
+        decision = "passed"
+        if kw_score < keyword_gate and vec_score < vector_gate:
+            rejected_by_gate += 1
+            decision = "rejected"
+        trace_log(
+            "HYBRID_GATE",
+            {
+                "candidate_id": str(metadata.get("chunk_id") or chunk_id_key(document) or ""),
+                "keyword_score": round(float(kw_score), 4),
+                "vector_similarity": round(float(vec_score), 4),
+                "decision": decision,
+            },
+            stage="fusion",
+        )
+        if decision == "rejected":
+            continue
+        gated_candidates.append((document, score))
+    if rejected_by_gate:
+        log_event(
+            "HYBRID_DUAL_GATE_FILTER",
+            question=str(question or "")[:200],
+            rejected_count=rejected_by_gate,
+            keyword_gate=keyword_gate,
+            vector_gate=vector_gate,
+            survivors=len(gated_candidates),
+        )
+    limited_candidates = gated_candidates[: int(limit or len(gated_candidates))]
     log_event(
         "HYBRID_RETRIEVAL_FUSION",
         question=str(question or "")[:200],
         vector_count=len(list(vector_candidates or [])),
         lexical_count=len(list(lexical_candidates or [])),
         fused_count=len(limited_candidates),
+        gated_rejected=rejected_by_gate,
         selected=[
             {
                 "document_id": normalize_document_id((getattr(document, "metadata", {}) or {}).get("document_id")),
@@ -395,55 +549,12 @@ def fuse_retrieval_candidates(question: str, vector_candidates, lexical_candidat
             for document, score in limited_candidates[: min(config.TOP_K_RESULTS, 5)]
         ],
     )
+    set_cached(cache_key, tuple(limited_candidates))
     return limited_candidates
 
 
 def build_retry_queries(question: str) -> tuple[str, ...]:
-    profile = build_query_profile(question)
-    retry_queries = []
-    focus_terms = list(profile.get("specific_focus_terms") or profile.get("grounding_query_terms") or ())
+    # Temporarily disabled: expansion terms were crossing policy domains and
+    # weakening otherwise-good retrieval results.
     expanded_terms = []
-    seen_terms = set()
-    for term in focus_terms[:5]:
-        normalized_term = str(term or "").strip().lower()
-        if not normalized_term or normalized_term in seen_terms:
-            continue
-        seen_terms.add(normalized_term)
-        expanded_terms.append(normalized_term)
-        for expansion in config.QUERY_EXPANSION_MAP.get(normalized_term, ()):
-            if expansion not in seen_terms:
-                expanded_terms.append(expansion)
-                seen_terms.add(expansion)
-
-    if expanded_terms:
-        retry_queries.append(
-            f"{str(question or '').strip()}\nExpanded policy terms: {' '.join(expanded_terms[:10])}".strip()
-        )
-
-    if profile.get("required_policy_domains"):
-        domain_terms = []
-        seen_domain_terms = set()
-        for domain in profile.get("required_policy_domains") or ():
-            for domain_term in config.POLICY_DOMAIN_TERMS.get(domain, ()):
-                if domain_term in seen_domain_terms:
-                    continue
-                seen_domain_terms.add(domain_term)
-                domain_terms.append(domain_term)
-                if len(domain_terms) >= 8:
-                    break
-            if len(domain_terms) >= 8:
-                break
-        if domain_terms:
-            retry_queries.append(
-                f"{str(question or '').strip()}\nRelevant policy domain terms: {' '.join(domain_terms)}".strip()
-            )
-
-    deduped_retry_queries = []
-    seen_queries = {" ".join(str(question or "").split()).strip().lower()}
-    for retry_query in retry_queries:
-        normalized_retry_query = " ".join(str(retry_query or "").split()).strip().lower()
-        if not normalized_retry_query or normalized_retry_query in seen_queries:
-            continue
-        seen_queries.add(normalized_retry_query)
-        deduped_retry_queries.append(retry_query)
-    return tuple(deduped_retry_queries[:2])
+    return tuple(expanded_terms)

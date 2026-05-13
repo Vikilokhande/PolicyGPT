@@ -130,7 +130,7 @@ def cleanup_failed_upload(stored_document: dict):
 
 
 def save_chat_history_safely(
-    db: Session,
+    db_or_factory,
     user_id: int,
     question: str,
     answer: str,
@@ -139,19 +139,45 @@ def save_chat_history_safely(
     conversation_id: str = "",
     conversation_title: str = "",
 ):
-    try:
-        save_chat_history(
-            db,
-            user_id,
-            question,
-            answer,
-            details,
-            conversation_id=conversation_id,
-            conversation_title=conversation_title,
-        )
-    except Exception:
-        db.rollback()
-        logger.warning("Could not save chat history for user %s", user_id, exc_info=True)
+    """Save chat history using either a live session or a session factory.
+
+    When *db_or_factory* is a callable (db_factory), a **new** short-lived
+    session is created, used, and immediately closed.  This prevents holding
+    a DB connection open during LLM generation inside streaming generators.
+    """
+    if callable(db_or_factory):
+        # db_factory path — create an isolated, short-lived session.
+        db = db_or_factory()
+        try:
+            save_chat_history(
+                db,
+                user_id,
+                question,
+                answer,
+                details,
+                conversation_id=conversation_id,
+                conversation_title=conversation_title,
+            )
+        except Exception:
+            db.rollback()
+            logger.warning("Could not save chat history for user %s", user_id, exc_info=True)
+        finally:
+            db.close()
+    else:
+        # Legacy path — caller provided a live session.
+        try:
+            save_chat_history(
+                db_or_factory,
+                user_id,
+                question,
+                answer,
+                details,
+                conversation_id=conversation_id,
+                conversation_title=conversation_title,
+            )
+        except Exception:
+            db_or_factory.rollback()
+            logger.warning("Could not save chat history for user %s", user_id, exc_info=True)
 
 
 def log_total_query_time(*, user_id: int, role: str, scope: str, document_id: str, request_started: float, result: str):
@@ -208,7 +234,16 @@ def log_source_resolve_time(*, user_id: int, role: str, scope: str, document_id:
 
 
 def streaming_response(body, headers, *, use_sse: bool):
-    return StreamingResponse(body, media_type="text/event-stream" if use_sse else "text/plain", headers=headers)
+    response_headers = dict(headers or {})
+    if use_sse:
+        response_headers.setdefault("Cache-Control", "no-cache, no-transform")
+        response_headers.setdefault("Connection", "keep-alive")
+        response_headers.setdefault("X-Accel-Buffering", "no")
+    return StreamingResponse(
+        body,
+        media_type="text/event-stream" if use_sse else "text/plain",
+        headers=response_headers,
+    )
 
 
 def single_message_stream(message: str, *, use_sse: bool, status_event_builder, token_event_builder, complete_event_builder, status: str = "generating", status_message: str = "", answer_payload: dict | None = None):

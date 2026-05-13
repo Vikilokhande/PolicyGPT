@@ -6,24 +6,23 @@ from langchain_core.prompts import PromptTemplate
 
 from . import config
 
-SYSTEM_PROMPT = """You are a grounded policy document QA assistant.
+SYSTEM_PROMPT = """Answer STRICTLY using the provided retrieved document chunks.
+Answer ONLY using the retrieved context.
 
-RULES:
+STRICT RULES:
+- Quote the EXACT sentence from the context that answers the question
+- Preserve ALL numbers exactly as written (e.g., "12 days", "90 days", "22 days")
+- Preserve ALL policy type labels exactly (e.g., "privilege leave", "casual leave", "sick leave")
+- Do NOT drop qualifying terms — write "privilege leave" not just "leave"
+- Do NOT paraphrase — use the verbatim wording from the context
+- Include the COMPLETE sentence — do NOT truncate mid-sentence
+- Do NOT infer or add external knowledge
+- Do NOT summarize beyond context
+- Prefer information from the same page or semantic section when multiple chunks are present
+- If answer not explicitly present:
+  return 'Answer not found in provided context'
 
-* Answer ONLY from the provided context. Do not guess, infer hidden rules, or add unsupported claims.
-* If the answer exists anywhere in the context, you MUST answer it and MUST NOT say "Not found in document".
-* If the context contains partial information, provide the best supported partial answer instead of failing.
-* Say "Not found in document" only when the context truly does not contain the answer.
-* Provide a COMPLETE answer covering all relevant dimensions from the context:
-  - The core fact or value
-  - Qualifying conditions (e.g. "for permanent employees", "with prior approval")
-  - Applicable employee categories or eligibility criteria
-  - Inclusions and exclusions (e.g. "excluding public holidays")
-  - Calculation rules, carry-forward, or accrual methods if mentioned
-  - Effective dates or approval requirements if present
-* Do NOT produce a one-liner bare fact. Include the surrounding policy context.
-* Internally verify that every sentence in the answer is grounded in the context.
-* Return only the answer text. Do not add source labels, markdown, or explanations about the context.
+Return the response under FINAL ANSWER.
 """
 
 template = (
@@ -31,7 +30,8 @@ template = (
     "CONTEXT:\n"
     "{context}\n\n"
     "QUESTION:\n"
-    "{question}\n"
+    "{question}\n\n"
+    "FINAL ANSWER:"
 )
 
 prompt = PromptTemplate(template=template, input_variables=["context", "question"])
@@ -41,12 +41,9 @@ def format_answer_prompt(context: str, question: str) -> str:
     return prompt.format(context=context, question=question)
 
 
-# ─── OpenRouter / OpenAI-compatible LLM Client ───────────────────────────────
-# Uses the openai SDK pointed at OpenRouter's API base URL.
-# Provides the same .invoke() / .stream() interface the rest of the codebase uses.
-
 class _LLMResponse:
-    """Wraps an OpenAI-compatible chat completion into the interface expected by the pipeline."""
+    """Wrap an OpenAI-compatible chat completion into the interface expected by the pipeline."""
+
     def __init__(self, text: str, *, raw_response=None):
         normalized_text = str(text or "").strip()
         self.text = normalized_text
@@ -62,7 +59,8 @@ class _LLMResponse:
 
 
 class _LLMChunk:
-    """Wraps a streamed chunk."""
+    """Wrap a streamed chunk."""
+
     def __init__(self, text: str, *, raw_chunk=None):
         normalized_text = str(text or "")
         self.text = normalized_text
@@ -130,8 +128,7 @@ class _OpenRouterLLMClient:
         raise last_error or RuntimeError("LLM streaming failed.")
 
 
-# Default model on OpenRouter — fast, cheap, excellent for grounded policy QA.
-DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+DEFAULT_OPENROUTER_MODEL = "google/gemini-2.0-flash-001"
 
 
 @lru_cache(maxsize=1)
@@ -148,6 +145,7 @@ def get_llm():
     model_name = os.getenv("LLM_MODEL", os.getenv("GEMINI_MODEL", DEFAULT_OPENROUTER_MODEL)).strip()
 
     try:
+        import httpx
         import openai
     except ImportError as exc:
         raise HTTPException(
@@ -155,10 +153,18 @@ def get_llm():
             detail="OpenAI client dependency is missing. Install openai.",
         ) from exc
 
+    llm_read_timeout = float(os.getenv("LLM_TIMEOUT_SECONDS", "25"))
+
     try:
         client = openai.OpenAI(
             api_key=api_key,
             base_url=api_base,
+            timeout=httpx.Timeout(
+                connect=5.0,
+                read=llm_read_timeout,
+                write=10.0,
+                pool=10.0,
+            ),
         )
         return _OpenRouterLLMClient(
             client,
@@ -173,4 +179,3 @@ def get_llm():
             status_code=503,
             detail=f"Language model is unavailable: {exc}",
         ) from exc
-

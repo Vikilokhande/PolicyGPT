@@ -1,6 +1,6 @@
 import { Bot, Check, Copy, ExternalLink, FileText, RotateCcw, UserRound, X } from "lucide-react";
 import { memo, useCallback, useEffect, useState } from "react";
-import { API_BASE_URL } from "../services/api";
+import { buildPdfUrl, openPdfInNewTab } from "../services/pdfAccess";
 
 function formatTime(timestamp) {
   if (!timestamp) {
@@ -13,18 +13,6 @@ function formatTime(timestamp) {
   });
 }
 
-function buildPdfUrl(path) {
-  if (!path) {
-    return "";
-  }
-
-  if (path.startsWith("http://") || path.startsWith("https://")) {
-    return path;
-  }
-
-  return `${API_BASE_URL}${path}`;
-}
-
 function formatFileSize(bytes) {
   if (!bytes) return null;
   if (bytes < 1024) return `${bytes} B`;
@@ -33,7 +21,46 @@ function formatFileSize(bytes) {
 }
 
 function SourceCard({ source, documentName, documentId, pageNumber, sourceLink, fileSize }) {
-  const displayName = typeof source === "string" ? source.split(/[/\\]/).pop() : documentName || "Document";
+  const sourceObject = source && typeof source === "object" ? source : null;
+  const displayName =
+    (sourceObject?.document_name ||
+      sourceObject?.documentName ||
+      sourceObject?.title ||
+      (typeof source === "string" ? source.split(/[/\\]/).pop() : "")) ||
+    documentName ||
+    "Document";
+  const resolvedDocumentId =
+    sourceObject?.document_id ||
+    sourceObject?.documentId ||
+    documentId ||
+    "";
+  const resolvedPageNumber =
+    sourceObject?.page ??
+    sourceObject?.pageNumber ??
+    pageNumber ??
+    null;
+  const resolvedSourceLink = buildPdfUrl(
+    sourceObject?.highlighted_pdf_path ||
+      sourceObject?.highlightedPdfPath ||
+      sourceObject?.source_link ||
+      sourceObject?.sourceLink ||
+      sourceObject?.file_url ||
+      sourceObject?.fileUrl ||
+      sourceLink ||
+      ""
+  );
+  const handleOpenSource = async (event) => {
+    event.preventDefault();
+    if (!resolvedSourceLink) {
+      return;
+    }
+
+    try {
+      await openPdfInNewTab(resolvedSourceLink);
+    } catch (error) {
+      console.error("[ChatMessage] Failed to open source document:", resolvedSourceLink, error);
+    }
+  };
 
   return (
     <div className="sourceCard">
@@ -44,11 +71,12 @@ function SourceCard({ source, documentName, documentId, pageNumber, sourceLink, 
         <span className="sourceCardName" title={displayName}>
           {displayName}
         </span>
-        {sourceLink && (
+        {resolvedSourceLink && (
           <a
-            href={sourceLink}
+            href={resolvedSourceLink}
             target="_blank"
             rel="noreferrer"
+            onClick={handleOpenSource}
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -69,10 +97,10 @@ function SourceCard({ source, documentName, documentId, pageNumber, sourceLink, 
           </a>
         )}
       </div>
-      {(documentId || pageNumber || fileSize) && (
+      {(resolvedDocumentId || resolvedPageNumber || fileSize) && (
         <div className="sourceCardMeta">
-          {pageNumber && <span>Page {pageNumber}</span>}
-          {documentId && <span>ID: {documentId}</span>}
+          {resolvedPageNumber && <span>Page {resolvedPageNumber}</span>}
+          {resolvedDocumentId && <span>ID: {resolvedDocumentId}</span>}
           {fileSize && <span>{formatFileSize(fileSize)}</span>}
         </div>
       )}

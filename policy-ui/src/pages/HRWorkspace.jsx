@@ -5,9 +5,8 @@ import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
 import Modal from "../ui/Modal";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
-import VoiceAssistantLauncher from "../voice/VoiceAssistantLauncher";
 import { buildAnalyticsSnapshot } from "../services/analyticsService";
-import { updateHrRequest } from "../services/hrService";
+import { updateHrRequestStatus } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
 const EmployeeUpload = lazy(() => import("./EmployeeUpload"));
@@ -58,10 +57,14 @@ export default function HRWorkspace() {
     navigate("/hr/chat", { replace: true });
   }, [navigate, startNewChat, token, user?.id]);
 
-  function handleRequestStatusChange(requestId, status) {
-    updateHrRequest(requestId, { status });
-    assistant.pushToast(`Request moved to ${status.replace("_", " ")}.`);
-    setAnalyticsRevision((current) => current + 1);
+  async function handleRequestStatusChange(requestId, status) {
+    try {
+      await updateHrRequestStatus(requestId, status, token);
+      assistant.pushToast(`Request moved to ${status.replace("_", " ")}.`);
+      setAnalyticsRevision((current) => current + 1);
+    } catch {
+      assistant.pushToast("Failed to update request status.", "error");
+    }
   }
 
   function handleUploadComplete(document) {
@@ -96,7 +99,10 @@ export default function HRWorkspace() {
     },
   ];
 
-  const accountItems = [{ label: "Profile", to: "/hr/profile", icon: "UserRound" }];
+  const accountItems = [
+    { label: "Voice Assistant", to: "/voice", icon: "AudioLines", className: "sidebarLinkVoice" },
+    { label: "Profile", to: "/hr/profile", icon: "UserRound" },
+  ];
 
   return (
     <>
@@ -143,8 +149,7 @@ export default function HRWorkspace() {
               path="requests"
               element={
                 <AdminRequestsPage
-                  requests={snapshot.requests}
-                  onUpdateStatus={handleRequestStatusChange}
+                  token={token}
                 />
               }
             />
@@ -228,7 +233,6 @@ export default function HRWorkspace() {
       </Modal>
 
       <ToastViewport toasts={assistant.toasts} />
-      <VoiceAssistantLauncher onClick={() => navigate("/voice")} />
     </>
   );
 }

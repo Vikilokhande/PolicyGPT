@@ -1,4 +1,5 @@
 import hashlib
+import math
 import re
 from collections import defaultdict
 from functools import lru_cache
@@ -36,6 +37,7 @@ _HEADING_TERMS = {
     "rules",
     "scope",
 }
+_STRUCTURED_LINE_RE = re.compile(r"^(?:[-*•]|\d+(?:\.\d+)*[.)]|\([a-z0-9]+\))\s+", re.IGNORECASE)
 
 
 def _clean_text(value: str) -> str:
@@ -259,8 +261,64 @@ def _build_section_level_chunks(sections):
     return section_documents
 
 
+def _estimated_tokens(text: str) -> int:
+    normalized_text = _clean_text(text)
+    if not normalized_text:
+        return 0
+    return max(len(normalized_text.split()), math.ceil(len(normalized_text) / 4))
+
+
+def _semantic_blocks(text: str) -> list[str]:
+    lines = [_clean_text(line) for line in str(text or "").splitlines()]
+    blocks = []
+    current_block = []
+
+    def flush_current_block():
+        nonlocal current_block
+        normalized_block = _clean_text("\n".join(current_block))
+        if normalized_block:
+            blocks.append(normalized_block)
+        current_block = []
+
+    for line in lines:
+        if not line:
+            flush_current_block()
+            continue
+        if _looks_like_heading(line):
+            flush_current_block()
+            current_block = [line]
+            continue
+        if _STRUCTURED_LINE_RE.match(line) and current_block:
+            flush_current_block()
+            current_block = [line]
+            continue
+        current_block.append(line)
+
+    flush_current_block()
+    return blocks or ([_clean_text(text)] if _clean_text(text) else [])
+
+
 def _build_paragraph_chunks(sections):
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=120)
+    splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
+        chunk_size=650,
+        chunk_overlap=80,
+        separators=[
+            "\n\n",
+            "\n- ",
+            "\n* ",
+            "\n• ",
+            "\n1. ",
+            "\n2. ",
+            "\n3. ",
+            "\n(a) ",
+            "\n(b) ",
+            "\n",
+            "; ",
+            ". ",
+            " ",
+            "",
+        ],
+    )
     paragraph_documents = []
 
     for section in sections:
@@ -275,15 +333,30 @@ def _build_paragraph_chunks(sections):
                 "is_deleted": False,
             }
         )
-        split_documents = splitter.split_documents(
-            [
+        section_content = _clean_text(section["content"])
+        semantic_blocks = _semantic_blocks(section_content)
+        is_protected_section = bool(
+            re.search(r"\b(entitlement|entitlements|rule|rules)\b", f"{section['title']} {section_content}", re.IGNORECASE)
+            or _estimated_tokens(section_content) <= 850
+        )
+        if is_protected_section:
+            paragraph_documents.append(
                 LangChainDocument(
-                    page_content=section["content"],
+                    page_content=section_content,
                     metadata=base_metadata,
                 )
-            ]
-        )
-        paragraph_documents.extend(split_documents)
+            )
+            continue
+
+        for block in semantic_blocks:
+            block_document = LangChainDocument(
+                page_content=block,
+                metadata=dict(base_metadata),
+            )
+            if _estimated_tokens(block) <= 850:
+                paragraph_documents.append(block_document)
+                continue
+            paragraph_documents.extend(splitter.split_documents([block_document]))
 
     return paragraph_documents
 

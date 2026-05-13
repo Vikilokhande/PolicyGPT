@@ -1,4 +1,8 @@
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from pathlib import Path
+import uuid
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from backend.core import (
@@ -17,8 +21,10 @@ from backend.pdf_utils import store_uploaded_pdf
 from backend.services.document_loader import cleanup_file
 from backend.services.document_runtime_cache import refresh_document_runtime_cache
 from backend.services.document_service import update_document_record, update_embedding_result
+from backend.services.document_ingestion_guard import compute_document_hash
 from backend.services.document_status import DOCUMENT_STATUS_DELETED, DOCUMENT_STATUS_INDEXING, public_document_status
 from backend.services.storage_adapter import delete_document_asset
+from backend.services.supabase_storage import _get_client, _resolve_public_url, _resolve_signed_url
 from backend.services.vector_context import register_document_context
 
 from .auth import get_current_user, resolve_portal_role
@@ -42,7 +48,17 @@ def _serialize_with_source_type(document: Document) -> dict:
     is_company = (document.document_type or "") == "policy"
     data["source_type"] = "company" if is_company else "personal"
     data["visibility"] = "company" if is_company else "private"
+    data.setdefault("file_url", f"/documents/{document.id}/file")
     return data
+
+
+def _inline_pdf_response(file_path: str, display_name: str) -> FileResponse:
+    return FileResponse(
+        file_path,
+        media_type="application/pdf",
+        filename=display_name,
+        headers={"Content-Disposition": f'inline; filename="{display_name}"'},
+    )
 
 
 
@@ -125,6 +141,7 @@ def reindex_document_action(data: DocumentActionPayload | None = None, current_u
         return error
 
     try:
+        request_id = uuid.uuid4().hex[:12]
         update_embedding_result(
             document.filename,
             embedding_status=DOCUMENT_STATUS_INDEXING,
@@ -137,7 +154,13 @@ def reindex_document_action(data: DocumentActionPayload | None = None, current_u
         db.refresh(document)
         bump_vector_cache_version()
         invalidate_response_caches()
-        start_document_reindex_job(document.id, user_id=current_user.id, force=True)
+        start_document_reindex_job(
+            document.id,
+            user_id=current_user.id,
+            force=True,
+            request_id=request_id,
+            source="document_reindex_route",
+        )
         return action_payload(True, "Document reindex started successfully.", document=serialize_document(document))
     except Exception as exc:
         db.rollback()
@@ -172,6 +195,8 @@ async def update_document_action(
         return action_error(500, f"Failed to store replacement PDF: {exc}")
 
     try:
+        request_id = uuid.uuid4().hex[:12]
+        document_hash = compute_document_hash(file_bytes)
         update_document_record(
             document.id,
             filename=stored_document["stored_filename"],
@@ -183,6 +208,8 @@ async def update_document_action(
             file_size=len(file_bytes),
             chunk_count=0,
             vector_collection=document.vector_collection or VECTOR_COLLECTION_NAME,
+            document_hash=document_hash,
+            tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
             db=db,
         )
         register_document_context(
@@ -216,13 +243,87 @@ async def update_document_action(
         document_owner_id(document, current_user.id),
         document_processing_role(document),
         stored_document,
+        tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
+        file_bytes=file_bytes,
+        request_id=request_id,
+        source="document_update_route",
     )
     log_event(
         "document_update_requested",
         user_id=current_user.id,
         role=resolve_portal_role(current_user),
         document_id=document.id,
+        request_id=request_id,
         filename=document.filename,
         document_type=document.document_type,
     )
     return action_payload(True, "Document update started successfully.", document=serialize_document(document))
+
+
+@router.get("/documents/{document_id}/file")
+def serve_document_file(
+    document_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve the raw PDF file for in-browser preview.
+
+    Resolves the local file path from the document record.  Falls back to the
+    Supabase URL via redirect when the local copy is missing.
+    """
+    document, error = authorized_document(document_id, current_user, db)
+    if error:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    # 1. Try local file first
+    local_path = document.local_source_path
+    if local_path:
+        resolved = Path(local_path)
+        if resolved.exists():
+            display_name = document.original_filename or document.filename or "document.pdf"
+            return _inline_pdf_response(str(resolved), display_name)
+
+    # 2. Try temp processing dir (where uploads land)
+    from backend.pdf_utils import TEMP_PROCESSING_DIR
+    temp_candidate = TEMP_PROCESSING_DIR / (document.filename or "")
+    if temp_candidate.exists():
+        display_name = document.original_filename or document.filename or "document.pdf"
+        return _inline_pdf_response(str(temp_candidate), display_name)
+
+    # 3. Generate a signed/public storage URL from the stored filename when possible.
+    if document.filename and str(document.storage_backend or "").strip().lower() == "supabase":
+        try:
+            client = _get_client()
+            generated_url = _resolve_signed_url(client, document.filename) or _resolve_public_url(client, document.filename)
+            if generated_url:
+                from fastapi.responses import RedirectResponse
+
+                log_event(
+                    "PDF_PREVIEW_FALLBACK",
+                    document_id=document_id,
+                    filename=document.filename,
+                    storage_backend=document.storage_backend,
+                    strategy="generated_storage_url",
+                )
+                return RedirectResponse(
+                    url=generated_url,
+                    headers={"Content-Disposition": "inline"},
+                )
+        except Exception as preview_exc:
+            log_event(
+                "PDF_PREVIEW_FALLBACK_FAILED",
+                document_id=document_id,
+                filename=document.filename,
+                storage_backend=document.storage_backend,
+                detail=str(preview_exc),
+            )
+
+    # 4. Redirect to stored URL if available
+    if document.url:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(
+            url=document.url,
+            headers={"Content-Disposition": "inline"},
+        )
+
+    raise HTTPException(status_code=404, detail="Document file not found.")

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from backend.core import Query, log_event
-from backend.db import get_db
+from backend.db import get_db, SessionLocal
 from backend.models import User
 
 from .auth import get_current_user
@@ -41,13 +41,21 @@ def ask(
     except Exception as exc:
         logger.warning("log_event failed: %s", exc)
 
-    return handle_ask_request(data, request, current_user, db)
+    # ── KEY FIX: release the DB connection BEFORE the LLM call ──────────
+    # The Depends(get_db) session is only needed for auth validation above.
+    # Close it now so the connection returns to the pool immediately.
+    # handle_ask_request will use SessionLocal (a factory) to create
+    # short-lived sessions only when it needs DB access.
+    db.close()
+
+    return handle_ask_request(data, request, current_user, db_factory=SessionLocal)
 
 
 @router.post("/sources")
 def sources(
     data: Query,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return handle_sources_request(data, current_user, db)
+    return handle_sources_request(data, current_user, db, request=request)

@@ -1,69 +1,74 @@
-const HR_REQUESTS_STORAGE_KEY = "docktalk-hr-requests";
+import API, { getAuthHeaders } from "./api";
 
-function readRequests() {
-  const raw = localStorage.getItem(HR_REQUESTS_STORAGE_KEY);
-
-  if (!raw) {
-    return [];
-  }
-
+/**
+ * Fetch all HR requests (with nested replies) from the backend.
+ * Admin/HR see all; employees see only their own.
+ */
+export async function fetchAllRequests(token) {
   try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    localStorage.removeItem(HR_REQUESTS_STORAGE_KEY);
-    return [];
+    const response = await API.get("/hr/requests", {
+      headers: getAuthHeaders(token),
+    });
+    return response.data?.requests || [];
+  } catch (error) {
+    console.error("[hrService] fetchAllRequests failed:", error?.message || error);
+    throw error;
   }
 }
 
-function writeRequests(requests) {
-  localStorage.setItem(HR_REQUESTS_STORAGE_KEY, JSON.stringify(requests));
+/**
+ * Create a new HR request via backend API.
+ */
+export async function createHrRequest({ subject, description, priority }, token) {
+  try {
+    const response = await API.post(
+      "/hr/requests",
+      {
+        subject: subject.trim(),
+        description: (description || "").trim(),
+        priority: (priority || "medium").trim(),
+      },
+      { headers: getAuthHeaders(token) }
+    );
+    return response.data?.request || null;
+  } catch (error) {
+    console.error("[hrService] createHrRequest failed:", error?.message || error);
+    const detail =
+      error?.response?.data?.detail ||
+      error?.message ||
+      "Unable to submit the HR request. Please try again.";
+    const wrapped = new Error(detail);
+    wrapped.status = error?.response?.status;
+    throw wrapped;
+  }
 }
 
-export function loadAllRequests() {
-  return readRequests().sort(
-    (left, right) =>
-      new Date(right.updatedAt || right.createdAt).getTime() -
-      new Date(left.updatedAt || left.createdAt).getTime()
+/**
+ * Reply to an HR request. Stores in hr_replies table.
+ */
+export async function replyToHrRequest(requestId, message, token) {
+  const response = await API.post(
+    "/hr/reply",
+    {
+      request_id: requestId,
+      message: message.trim(),
+    },
+    { headers: getAuthHeaders(token) }
   );
+  return response.data?.reply || null;
 }
 
-export function getRequestsForUser(user) {
-  const userKey = user?.employee_id || user?.username || "";
-  return loadAllRequests().filter((request) => request.requesterId === userKey);
-}
-
-export function createHrRequest({ subject, description, priority, user }) {
-  const now = new Date().toISOString();
-  const requesterId = user?.employee_id || user?.username || "employee";
-  const request = {
-    id: `hr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    requesterId,
-    requesterName: user?.name || user?.username || "Employee",
-    requesterEmail: user?.email || "",
-    subject,
-    description,
-    priority,
-    status: "open",
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  writeRequests([request, ...readRequests()]);
-  return request;
-}
-
-export function updateHrRequest(requestId, updates) {
-  const next = readRequests().map((request) =>
-    request.id === requestId
-      ? {
-          ...request,
-          ...updates,
-          updatedAt: new Date().toISOString(),
-        }
-      : request
+/**
+ * Update the status of an HR request.
+ */
+export async function updateHrRequestStatus(requestId, status, token) {
+  const response = await API.post(
+    "/hr/requests/status",
+    {
+      request_id: requestId,
+      status: status.trim(),
+    },
+    { headers: getAuthHeaders(token) }
   );
-
-  writeRequests(next);
-  return next.find((request) => request.id === requestId) || null;
+  return response.data?.request || null;
 }

@@ -254,7 +254,7 @@ export default function PolicyManagement({
         <div className="sectionHeading">
           <div>
             <h3>Document library</h3>
-            <p>Admins can view both permanent and temporary documents, plus admin-only controls.</p>
+            <p>Your personal uploaded documents — visible only to you, not shared company-wide.</p>
           </div>
         </div>
 

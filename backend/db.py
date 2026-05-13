@@ -106,10 +106,20 @@ DATABASE_URL = _build_database_url()
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
-    pool_recycle=_env_int("DB_POOL_RECYCLE", 1800),
-    pool_size=_env_int("DB_POOL_SIZE", 5),
-    max_overflow=_env_int("DB_MAX_OVERFLOW", 10),
-    pool_timeout=_env_int("DB_POOL_TIMEOUT", 30),
+    # Recycle connections every 10 minutes to avoid MySQL's wait_timeout
+    # killing idle connections (default 8 hours is too aggressive for
+    # connection pools that sit idle between test runs).
+    pool_recycle=_env_int("DB_POOL_RECYCLE", 600),
+    # Doubled from 5→10 to handle concurrent /ask requests without
+    # exhausting the pool during sequential LLM calls.
+    pool_size=_env_int("DB_POOL_SIZE", 10),
+    # Doubled from 10→20 to provide burst headroom.  These overflow
+    # connections are closed immediately after use.
+    max_overflow=_env_int("DB_MAX_OVERFLOW", 20),
+    # Reduced from 30→15 seconds.  If we can't get a connection in 15s
+    # the pool is saturated and we should fail fast with a clear error
+    # instead of making the client wait.
+    pool_timeout=_env_int("DB_POOL_TIMEOUT", 15),
     pool_use_lifo=_env_bool("DB_POOL_USE_LIFO", True),
     connect_args=_build_connect_args(),
 )
@@ -124,7 +134,7 @@ Base = declarative_base()
 
 
 def ensure_policy_documents_schema():
-
+    from backend.models import HrReply, HrRequest
     inspector=inspect(engine)
 
     if inspector.has_table("users"):
@@ -357,6 +367,51 @@ def ensure_policy_documents_schema():
                 ),
                 {"coll": __import__('os').getenv("QDRANT_COLLECTION_NAME", "documents")},
             )
+
+    try:
+        Base.metadata.create_all(bind=engine, tables=[HrRequest.__table__, HrReply.__table__])
+    except Exception:
+        with engine.begin() as connection:
+            if not inspect(connection).has_table("hr_requests"):
+                connection.execute(
+                    text(
+                        "CREATE TABLE hr_requests ("
+                        "id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+                        "requester_id INTEGER NOT NULL, "
+                        "requester_name VARCHAR(255) NOT NULL DEFAULT '', "
+                        "requester_email VARCHAR(255) NULL, "
+                        "subject VARCHAR(500) NOT NULL, "
+                        "description TEXT NULL, "
+                        "priority VARCHAR(50) NOT NULL DEFAULT 'medium', "
+                        "status VARCHAR(50) NOT NULL DEFAULT 'open', "
+                        "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
+                        "tenant_id VARCHAR(255) NOT NULL DEFAULT 'default', "
+                        "INDEX ix_hr_requests_requester_id (requester_id), "
+                        "INDEX ix_hr_requests_status (status), "
+                        "INDEX ix_hr_requests_tenant_id (tenant_id), "
+                        "CONSTRAINT fk_hr_requests_requester_id FOREIGN KEY (requester_id) REFERENCES users (id)"
+                        ")"
+                    )
+                )
+
+            if not inspect(connection).has_table("hr_replies"):
+                connection.execute(
+                    text(
+                        "CREATE TABLE hr_replies ("
+                        "id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+                        "request_id INTEGER NOT NULL, "
+                        "user_id INTEGER NOT NULL, "
+                        "user_name VARCHAR(255) NOT NULL DEFAULT '', "
+                        "user_role VARCHAR(50) NOT NULL DEFAULT 'hr', "
+                        "message TEXT NOT NULL, "
+                        "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                        "INDEX ix_hr_replies_request_id (request_id), "
+                        "CONSTRAINT fk_hr_replies_request_id FOREIGN KEY (request_id) REFERENCES hr_requests (id), "
+                        "CONSTRAINT fk_hr_replies_user_id FOREIGN KEY (user_id) REFERENCES users (id)"
+                        ")"
+                    )
+                )
 
 
 def get_db():

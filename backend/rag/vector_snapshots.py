@@ -10,9 +10,7 @@ from .metadata import annotate_documents
 from .normalization import candidate_sort_key, normalize_document_id
 from .ranking import merge_snapshot_documents
 from .scoring import document_group_key
-from .vector_adapter import get_vector_store_adapter
 from .vector_runtime import (
-    _run_with_timeout,
     get_retrieval_vector_db,
     is_active_document_id,
     vector_collection_count,
@@ -27,13 +25,15 @@ def get_vector_documents_snapshot():
     if collection_count <= 0:
         return tuple()
 
-    for offset in range(0, collection_count, config.VECTOR_SNAPSHOT_PAGE_SIZE):
+    offset = None
+    while True:
         try:
-            points, _ = vector_db.scroll(
+            points, next_offset = vector_db.scroll(
                 collection_name=config.VECTOR_COLLECTION_NAME,
-                limit=min(config.VECTOR_SNAPSHOT_PAGE_SIZE, collection_count - offset),
+                limit=config.VECTOR_SNAPSHOT_PAGE_SIZE,
                 offset=offset,
-                with_payload=True
+                with_payload=True,
+                with_vectors=False,
             )
             records = {
                 "documents": [p.payload.get("text", "") for p in points],
@@ -55,6 +55,9 @@ def get_vector_documents_snapshot():
 
         if not raw_documents:
             break
+        if next_offset is None or next_offset == offset:
+            break
+        offset = next_offset
 
     active_documents = [
         document
@@ -74,13 +77,15 @@ def get_vector_hierarchy_index():
     if collection_count <= 0:
         return {"document_chunks": {}, "document_sections": {}}
 
-    for offset in range(0, collection_count, config.VECTOR_SNAPSHOT_PAGE_SIZE):
+    offset = None
+    while True:
         try:
-            points, _ = vector_db.scroll(
+            points, next_offset = vector_db.scroll(
                 collection_name=config.VECTOR_COLLECTION_NAME,
-                limit=min(config.VECTOR_SNAPSHOT_PAGE_SIZE, collection_count - offset),
+                limit=config.VECTOR_SNAPSHOT_PAGE_SIZE,
                 offset=offset,
-                with_payload=True
+                with_payload=True,
+                with_vectors=False,
             )
             records = {
                 "ids": [p.id for p in points],
@@ -104,6 +109,9 @@ def get_vector_hierarchy_index():
                 document_chunk_index[document_id].add(str(record_id))
             if level == "section" and section_id:
                 document_section_index[document_id].add(section_id)
+        if not record_metadatas or next_offset is None or next_offset == offset:
+            break
+        offset = next_offset
 
     return {
         "document_chunks": {document_id: tuple(sorted(chunk_ids)) for document_id, chunk_ids in document_chunk_index.items()},

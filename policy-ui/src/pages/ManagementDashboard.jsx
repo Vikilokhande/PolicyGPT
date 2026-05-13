@@ -10,7 +10,7 @@ import {
   loadChatState,
   saveChatState,
 } from "../services/chatService";
-import { updateHrRequest } from "../services/hrService";
+import { updateHrRequestStatus } from "../services/hrService";
 
 const HRDashboard = lazy(() => import("./HRDashboard"));
 const PolicyManagement = lazy(() => import("./PolicyManagement"));
@@ -29,7 +29,7 @@ const navItems = [
 ];
 
 export default function ManagementDashboard() {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const [searchValue, setSearchValue] = useState("");
   const [toasts, setToasts] = useState([]);
   const snapshot = buildAnalyticsSnapshot();
@@ -56,9 +56,13 @@ export default function ManagementDashboard() {
     pushToast(`${document.name} has been added to the policy workspace.`);
   }
 
-  function handleRequestStatusChange(requestId, status) {
-    updateHrRequest(requestId, { status });
-    pushToast(`Request moved to ${status.replace("_", " ")}.`);
+  async function handleRequestStatusChange(requestId, status) {
+    try {
+      await updateHrRequestStatus(requestId, status, token);
+      pushToast(`Request moved to ${status.replace("_", " ")}.`);
+    } catch {
+      pushToast("Failed to update request status.", "error");
+    }
   }
 
   return (
@@ -107,8 +111,7 @@ export default function ManagementDashboard() {
               path="requests"
               element={
                 <AdminRequestsPage
-                  requests={snapshot.requests}
-                  onUpdateStatus={handleRequestStatusChange}
+                  token={token}
                 />
               }
             />

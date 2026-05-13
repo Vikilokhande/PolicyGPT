@@ -10,16 +10,18 @@ const HRWorkspace = lazy(() => import("../pages/HRWorkspace"));
 const Login = lazy(() => import("../pages/Login"));
 const Register = lazy(() => import("../pages/Register"));
 const VoiceAssistantPage = lazy(() => import("../pages/VoiceAssistantPage"));
+const EvaluationDashboard = lazy(() => import("../evaluation/EvaluationDashboard"));
 
 export default function AppRoutes() {
   return (
     <Suspense fallback={<div className="loading">Loading workspace...</div>}>
       <Routes>
-        {/* Root: redirect based on role (admin → /admin, hr → /hr, employee → /employee/chat) */}
+        {/* Root: redirect based on role */}
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
+
         <Route
           path="/voice"
           element={
@@ -39,7 +41,7 @@ export default function AppRoutes() {
           }
         />
 
-        {/* Admin dashboard — normalizeRole maps management → admin */}
+        {/* Admin dashboard */}
         <Route
           path="/admin/*"
           element={
@@ -59,7 +61,17 @@ export default function AppRoutes() {
           }
         />
 
-        {/* Legacy /management/* and /chat — redirect to role-aware root */}
+        {/* Evaluation Dashboard — standalone, does NOT touch the RAG pipeline */}
+        <Route
+          path="/evaluation-dashboard"
+          element={
+            <ProtectedRoute allowedRoles={["admin", "hr"]}>
+              <EvaluationDashboard />
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Legacy redirects */}
         <Route path="/management/*" element={<Navigate to="/" replace />} />
         <Route path="/chat" element={<Navigate to="/" replace />} />
 

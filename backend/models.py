@@ -101,3 +101,50 @@ class Document(Base):
     tenant_id=Column(String, default="default", nullable=False, index=True)
 
     document_hash=Column(String(64), nullable=True, index=True)  # SHA-256 of file for dedup
+
+
+class HrRequest(Base):
+
+    __tablename__="hr_requests"
+
+    id=Column(Integer,primary_key=True,index=True)
+
+    requester_id=Column(Integer,ForeignKey("users.id"),nullable=False,index=True)
+
+    requester_name=Column(String(255),nullable=False,default="")
+
+    requester_email=Column(String(255),nullable=True)
+
+    subject=Column(String(500),nullable=False)
+
+    description=Column(Text,nullable=True)
+
+    priority=Column(String(50),nullable=False,default="medium")
+
+    status=Column(String(50),nullable=False,default="open",index=True)
+
+    created_at=Column(DateTime(timezone=True),server_default=func.now(),nullable=False)
+
+    updated_at=Column(DateTime(timezone=True),server_default=func.now(),onupdate=func.now(),nullable=False)
+
+    tenant_id=Column(String,default="default",nullable=False,index=True)
+
+
+class HrReply(Base):
+
+    __tablename__="hr_replies"
+
+    id=Column(Integer,primary_key=True,index=True)
+
+    request_id=Column(Integer,ForeignKey("hr_requests.id"),nullable=False,index=True)
+
+    user_id=Column(Integer,ForeignKey("users.id"),nullable=False)
+
+    user_name=Column(String(255),nullable=False,default="")
+
+    user_role=Column(String(50),nullable=False,default="hr")
+
+    message=Column(Text,nullable=False)
+
+    created_at=Column(DateTime(timezone=True),server_default=func.now(),nullable=False)
+

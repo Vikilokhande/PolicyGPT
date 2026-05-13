@@ -1,0 +1,974 @@
+[
+  {
+    "question": "What is the maximum number of privilege leave days that can be carried forward?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 2,
+        "document_id": "179",
+        "chunk_id": "0f3a6bd1-9e2d-55b0-976a-faac24775b01",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 3,
+        "document_id": "180",
+        "chunk_id": "bf6afd53-6f5b-5e43-9cbe-243b5f7edbf0",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 4,
+        "document_id": "5",
+        "chunk_id": "fb252fbd-06ae-5475-894f-1a40f55a792e",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 5,
+        "document_id": "186",
+        "chunk_id": "697c6624-7b7c-5aa7-8154-1fbb02e089b5",
+        "source": "1775056667582_Leave_Policy.pdf",
+        "similarity": 0.966911,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "a677be54-1a36-5083-84c9-3f3a8ff183bb",
+        "vector_similarity": 0.6326,
+        "keyword_score": 0.275,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.5838,
+        "content": "Employees are allowed to take leave to attend to personal commitments or go on vacation and spend time with their family in order to maintain work life balance. It could be short term or long-term leave, ranging from a day, a week or more. Such leave is normally planned in advance. Entitlement: 22 Days per annum This leave is proportionally earned for the period worked by the employee during the previous calendar year and is accrued monthly post completion of the month. A minimum of 3 days conti"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.85,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.05
+        },
+        "final_score": 0.353,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 3,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.6471,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.1
+        },
+        "final_score": 0.2403,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: a677be54-1a36-5083-84c9-3f3a8ff183bb\nContent:\nEmployees are allowed to take leave to attend to personal commitments or go on vacation and spend time with their family in order to maintain work life balance. It could be short term or long-term leave, ranging from a day, a week or more. Such leave is normally planned in advance. Entitlement: 22 Days per annum This leave is proportionally earned for the period worked by the employee during the previous calendar year and is accrued monthly post completion of the month. A minimum of 3 days continuous leave is to be taken for the purpose of\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: ae556134-6dfc-5ebe-b210-6b8a8ef08000\nContent:\nare allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resignation/termination of employment. Only the basic salary is considered for the purpose of leave encashment and will be subject to prevailing tax laws. Compliance & Governance 1. Employee needs to ensure all leave requests are applied online and approved by Line Managers. Bereavement\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 1f8612b2-569b-5c91-aba5-d532f1ae83ac\nContent:\nAll management employees on the roll of the Company shall be eligible for leave as detailed in this Policy. Factory Workmen and PSRs are governed as per the respective settlement terms. Contract/ Casual employees shall not be covered as per the terms of this Policy, they will be covered as per the terms of their individual contracts. For calculation of leave the calendar is considered from January 1 to December 31. If an employee joins the organization any date after January 1, leave is calculated on a pro-rata basis from the date he/she joins till December 31. Further, the following will be the terms for the eligibility for leave as per the terms of this\n\n[Leave_Policy.pdf - Page 3]\nDocument ID: 175\nChunk ID: 174cfdd9-5a29-5c86-9fc1-c234c4afb35d\nContent:\nEmployees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only.\n\n[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: 6df37d82-09fa-5012-a537-b4e4581cecb5\nContent:\navailed for 3 days or more at a stretch on account of Sickness, Line manager can ask for a Medical Certificate / Doctor's prescription, as proof. Unused Casual /",
+    "generated_answer": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What must employees do before taking leave?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "174",
+        "chunk_id": "0360c438-7427-5a7e-ada9-7b7c6de1ac2d",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "12. Others: Employees taking the test may be allowed to take two days of leave for preparation of the test with the prior approval of the respective supervisor. If the vacancy could not be filled up with the promotion process, the Institute can fill up the same by inviting open applications through advertisement. 8. PROMOTION POLICY FOR GROUP B EMPLOYEES TO GROUP B (ONL Y LEVEL"
+      },
+      {
+        "rank": 2,
+        "document_id": "174",
+        "chunk_id": "e16dcd66-70af-590d-baf7-be6c602172bd",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "12. Others: Employees taking the test may be allowed to take two days of leave for preparation of the test with the prior approval of the respective supervisor. If the vacancy could not be filled up with the promotion process, the Institute can fill up the same by inviting open applications through advertisement. 8. PROMOTION POLICY FOR GROUP B EMPLOYEES TO GROUP B (ONL Y LEVEL"
+      },
+      {
+        "rank": 3,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "source": "1775056667582_Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      },
+      {
+        "rank": 4,
+        "document_id": "188",
+        "chunk_id": "42e1daa1-f9aa-5344-b519-1df71f137916",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "12. Others: Employees taking the test may be allowed to take two days of leave for preparation of the test with the prior approval of the respective supervisor. If the vacancy could not be filled up with the promotion process, the Institute can fill up the same by inviting open applications through advertisement. 8. PROMOTION POLICY FOR GROUP B EMPLOYEES TO GROUP B (ONL Y LEVEL"
+      },
+      {
+        "rank": 5,
+        "document_id": "188",
+        "chunk_id": "a1139e40-9fe2-5cfc-8218-f239a50a7b37",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "12. Others: Employees taking the test may be allowed to take two days of leave for preparation of the test with the prior approval of the respective supervisor. If the vacancy could not be filled up with the promotion process, the Institute can fill up the same by inviting open applications through advertisement. 8. PROMOTION POLICY FOR GROUP B EMPLOYEES TO GROUP B (ONL Y LEVEL"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "vector_similarity": 0.7115,
+        "keyword_score": 0.21,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.04,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.6189,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "39115c57-64cf-5267-9358-8367b30ba053",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.7491,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.3778,
+        "content": "Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System. Public Holidays: AstraZeneca provides 11 days of Declared Public Holiday. The annual holiday list is published on or before 30th November for the next year. Leave Application: All Leave Applications needs to be applied through time off module in HR System and will be subject to line manager"
+      },
+      {
+        "rank": 3,
+        "document_id": "175",
+        "chunk_id": "9702686c-8690-51d6-b9f9-ec0992415198",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.7428,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.05
+        },
+        "final_score": 0.3262,
+        "content": "Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System. Public Holidays: AstraZeneca provides 11 days of Declared Public Holiday. The annual holiday list is published on or before 30th November for the next year. Leave Application: All Leave Applications needs to be applied through time off module in HR System and will be subject to line manager"
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[1775056667582_Leave_Policy.pdf - Page 1]\nDocument ID: 186\nChunk ID: 30a6dded-7798-575d-9de0-5ef8d3e04b40\nContent:\nDocument 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management discretion and no claims can be made in part or full.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 39115c57-64cf-5267-9358-8367b30ba053\nContent:\nLeave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System. Public Holidays: AstraZeneca provides 11 days of Declared Public Holiday. The annual holiday list is published on or before 30th November for the next year. Leave Application: All Leave Applications needs to be applied through time off module in HR System and will be subject to line manager approval. Extension of Privilege Leave or sick Leave will be allowed subject to the availability of leave balance and at the discretion of the Line Manager. Leave Carry forward: Employees are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "The annual holiday list is published on or before 30th November for the next year. Leave Carry forward: Employees are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System. Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What happens when all leave balances are exhausted?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "fb8bd3b3-b2c9-5cad-975b-d93a38aa3f03",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 3,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "55e22022-db50-53a6-976d-b53214608679",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 5,
+        "document_id": "179",
+        "chunk_id": "f888604a-3478-562a-9d42-1db6f4f279ae",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "vector_similarity": 0.6388,
+        "keyword_score": 0.7863,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.7584,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "vector_similarity": 0.6395,
+        "keyword_score": 0.4072,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.05
+        },
+        "final_score": 0.626,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 3]\nDocument ID: 175\nChunk ID: 174cfdd9-5a29-5c86-9fc1-c234c4afb35d\nContent:\nEmployees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: ae556134-6dfc-5ebe-b210-6b8a8ef08000\nContent:\nare allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resignation/termination of employment. Only the basic salary is considered for the purpose of leave encashment and will be subject to prevailing tax laws. Compliance & Governance 1. Employee needs to ensure all leave requests are applied online and approved by Line Managers. Bereavement\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Employee needs to ensure all leave requests are applied online and approved by Line Managers. are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resignation/termination of employment. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What type of leave is used when an employee is unwell?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "79b4e366-faf1-5315-a010-8ee0ea86c043",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "8ec0a1e9-e2fb-5dd2-a8e2-859d9c03f4b0",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "ae5b04e6-5145-59d1-b192-04a18dbfb138",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "134ebd14-cb45-579c-9885-8f29391b81bb",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "vector_similarity": 0.6114,
+        "keyword_score": 0.58,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.6754,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: 17455769-5e0b-51bc-8be2-31164edb4417\nContent:\nIf employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "Employees who are unwell are entitled to take sick leave.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What type of leave is used for unplanned personal commitments?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "79b4e366-faf1-5315-a010-8ee0ea86c043",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "8ec0a1e9-e2fb-5dd2-a8e2-859d9c03f4b0",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "ae5b04e6-5145-59d1-b192-04a18dbfb138",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "134ebd14-cb45-579c-9885-8f29391b81bb",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "vector_similarity": 0.6727,
+        "keyword_score": 0.2888,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.04,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.6263,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.685,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.3347,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      }
+    ],
+    "final_context": "[1775056667582_Leave_Policy.pdf - Page 1]\nDocument ID: 186\nChunk ID: 30a6dded-7798-575d-9de0-5ef8d3e04b40\nContent:\nDocument 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management discretion and no claims can be made in part or full.\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: 17455769-5e0b-51bc-8be2-31164edb4417\nContent:\nIf employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What is considered for leave encashment?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 2,
+        "document_id": "179",
+        "chunk_id": "0f3a6bd1-9e2d-55b0-976a-faac24775b01",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 3,
+        "document_id": "180",
+        "chunk_id": "bf6afd53-6f5b-5e43-9cbe-243b5f7edbf0",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 4,
+        "document_id": "186",
+        "chunk_id": "697c6624-7b7c-5aa7-8154-1fbb02e089b5",
+        "source": "1775056667582_Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 5,
+        "document_id": "5",
+        "chunk_id": "fb252fbd-06ae-5475-894f-1a40f55a792e",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "vector_similarity": 0.6943,
+        "keyword_score": 0.905,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.8334,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      },
+      {
+        "rank": 2,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "vector_similarity": 0.6011,
+        "keyword_score": 0.165,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.04,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.5524,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: ae556134-6dfc-5ebe-b210-6b8a8ef08000\nContent:\nare allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resignation/termination of employment. Only the basic salary is considered for the purpose of leave encashment and will be subject to prevailing tax laws. Compliance & Governance 1. Employee needs to ensure all leave requests are applied online and approved by Line Managers. Bereavement\n\n[1775056667582_Leave_Policy.pdf - Page 1]\nDocument ID: 186\nChunk ID: 30a6dded-7798-575d-9de0-5ef8d3e04b40\nContent:\nDocument 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management discretion and no claims can be made in part or full.\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.",
+    "generated_answer": "Only the basic salary is considered for the purpose of leave encashment and will be subject to prevailing tax laws. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resignation/termination of employment.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "Can holidays be combined with leave?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "174",
+        "chunk_id": "b31fe310-d19a-5e65-831a-a41542154c7a",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.1.1 Casual leave admissible to an employee is eight days for a calendar year, subject to the condition that not more than five days\u2019 casual leave may be allowed at a time. 5.1.2 Casual leave can be combined with Special Casual leave but not with any other kind of leave. 5.1.3 Sundays and Holidays falling during a period of Casual Leave are not counted as part"
+      },
+      {
+        "rank": 2,
+        "document_id": "174",
+        "chunk_id": "d0059495-a74f-548c-81a6-6c0d6d259ed8",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.1.1 Casual leave admissible to an employee is eight days for a calendar year, subject to the condition that not more than five days\u2019 casual leave may be allowed at a time. 5.1.2 Casual leave can be combined with Special Casual leave but not with any other kind of leave. 5.1.3 Sundays and Holidays falling during a period of Casual Leave are not counted as part"
+      },
+      {
+        "rank": 3,
+        "document_id": "188",
+        "chunk_id": "2bb4fbbc-e3ce-5f33-ad31-2be1e195c64a",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.1.1 Casual leave admissible to an employee is eight days for a calendar year, subject to the condition that not more than five days\u2019 casual leave may be allowed at a time. 5.1.2 Casual leave can be combined with Special Casual leave but not with any other kind of leave. 5.1.3 Sundays and Holidays falling during a period of Casual Leave are not counted as part"
+      },
+      {
+        "rank": 4,
+        "document_id": "188",
+        "chunk_id": "ce0e67c2-52e8-527c-86a6-92614007a640",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.1.1 Casual leave admissible to an employee is eight days for a calendar year, subject to the condition that not more than five days\u2019 casual leave may be allowed at a time. 5.1.2 Casual leave can be combined with Special Casual leave but not with any other kind of leave. 5.1.3 Sundays and Holidays falling during a period of Casual Leave are not counted as part"
+      },
+      {
+        "rank": 5,
+        "document_id": "196",
+        "chunk_id": "35a42ab2-f2a7-5e02-b9b5-a777a6693b76",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.1.1 Casual leave admissible to an employee is eight days for a calendar year, subject to the condition that not more than five days\u2019 casual leave may be allowed at a time. 5.1.2 Casual leave can be combined with Special Casual leave but not with any other kind of leave. 5.1.3 Sundays and Holidays falling during a period of Casual Leave are not counted as part"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "4efc485f-7a96-5c29-bf49-def1f83bb5c7",
+        "vector_similarity": 0.6286,
+        "keyword_score": 0.33,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.5756,
+        "content": "lapse by the end of the year Weekly holidays and / or other official holiday(s) may be prefixed and / or suffixed shall not be counted under availed leave Standard"
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: 4efc485f-7a96-5c29-bf49-def1f83bb5c7\nContent:\nlapse by the end of the year Weekly holidays and / or other official holiday(s) may be prefixed and / or suffixed shall not be counted under availed leave Standard\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "lapse by the end of the year Weekly holidays and / or other official holiday(s) may be prefixed and / or suffixed shall not be counted under availed leave Standard",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "Who approves leave requests?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "a17a6859-413f-5f64-98ac-af4fd0a80de5",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "b2061b4b-6462-52c4-8f04-e740b491f0be",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "b07c8d8f-bb1d-50e3-9901-66f48623233d",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "bbcef7ba-7e86-5aea-90af-2e85727fab3b",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "2713e82f-4b16-54b3-88cb-c510eae3726a",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "vector_similarity": 0.6734,
+        "keyword_score": 0.2567,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.04,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.6187,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "a17a6859-413f-5f64-98ac-af4fd0a80de5",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.9417,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.4259,
+        "content": "2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are appro"
+      },
+      {
+        "rank": 3,
+        "document_id": "175",
+        "chunk_id": "ae556134-6dfc-5ebe-b210-6b8a8ef08000",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.7551,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.05
+        },
+        "final_score": 0.3293,
+        "content": "are allowed to carry forward all of their unused Privilege leave (PL) to the succeeding year, provided that the maximum of unused leave carried forward does not exceed 90 days. The unused PL will be added to the carry over Earned Leave. Any leave accumulated beyond this limit will lapse automatically. Leave Donation: In special circumstances, HR may initiate leave donation to support a social cause. Leave Encashment: Employees are allowed to encash their accumulated Earned leave only upon resign"
+      }
+    ],
+    "final_context": "[1775056667582_Leave_Policy.pdf - Page 1]\nDocument ID: 186\nChunk ID: 30a6dded-7798-575d-9de0-5ef8d3e04b40\nContent:\nDocument 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management discretion and no claims can be made in part or full.\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 5]\nDocument ID: 175\nChunk ID: a17a6859-413f-5f64-98ac-af4fd0a80de5\nContent:\n2. HR system will not allow employees to apply for leaves in the system if the date of leave availed is more than 45 days. Employee needs to provide line manager email approval to update the leave adjustments from the backend in the system. 3. All Leaves not approved within 60 days of Leave application get auto-approved in the system. All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. 4. Line Manager has to ensure all Exceptional Approval Requests are approved by Department Head",
+    "generated_answer": "All leave requests pending for Approval/Cancellation on 27th Dec shall get auto approved. Line Manager has to ensure all Exceptional Approval Requests are approved by Department Head",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "Why do employees take leave?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "79b4e366-faf1-5315-a010-8ee0ea86c043",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "8ec0a1e9-e2fb-5dd2-a8e2-859d9c03f4b0",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "ae5b04e6-5145-59d1-b192-04a18dbfb138",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "134ebd14-cb45-579c-9885-8f29391b81bb",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "6a1cfb81-01db-5185-a219-48ae4e59014d",
+        "vector_similarity": 0.7759,
+        "keyword_score": 0.21,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.6855,
+        "content": "The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave."
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "17455769-5e0b-51bc-8be2-31164edb4417",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.58,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.05
+        },
+        "final_score": 0.2585,
+        "content": "If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum"
+      },
+      {
+        "rank": 3,
+        "document_id": "175",
+        "chunk_id": "565146d3-2ebe-55c8-8a27-8a93f2c9ad8e",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.4136,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.1
+        },
+        "final_score": 0.1759,
+        "content": "All Employees who are relocated/transferred from one city/town to another are entitled to avail relocation transfer leave. Employees who initiate a transfer request on their own will not be eligible for this leave."
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 6a1cfb81-01db-5185-a219-48ae4e59014d\nContent:\nThe purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 2]\nDocument ID: 175\nChunk ID: 17455769-5e0b-51bc-8be2-31164edb4417\nContent:\nIf employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. Employees who are unwell are entitled to take sick leave. Entitlement: 12 Days per annum\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 565146d3-2ebe-55c8-8a27-8a93f2c9ad8e\nContent:\nAll Employees who are relocated/transferred from one city/town to another are entitled to avail relocation transfer leave. Employees who initiate a transfer request on their own will not be eligible for this leave.",
+    "generated_answer": "Employees who are unwell are entitled to take sick leave. Employees who initiate a transfer request on their own will not be eligible for this leave. The purpose of this Policy is to facilitate effective administration and management of employees' leave. If employees are required to be absent from work due to unplanned personal commitment they can avail casual leave. All Employees who are relocated/transferred from one city/town to another are entitled to avail relocation transfer leave.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What is leave without pay?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "fb8bd3b3-b2c9-5cad-975b-d93a38aa3f03",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "55e22022-db50-53a6-976d-b53214608679",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "f888604a-3478-562a-9d42-1db6f4f279ae",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "86af094a-bcef-5067-b351-daeb68a3a091",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "vector_similarity": 0.6912,
+        "keyword_score": 0.9417,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.8286,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 3]\nDocument ID: 175\nChunk ID: 174cfdd9-5a29-5c86-9fc1-c234c4afb35d\nContent:\nEmployees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only.\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What is the role of HR in leave approval?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "fb8bd3b3-b2c9-5cad-975b-d93a38aa3f03",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 3,
+        "document_id": "179",
+        "chunk_id": "55e22022-db50-53a6-976d-b53214608679",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 4,
+        "document_id": "179",
+        "chunk_id": "f888604a-3478-562a-9d42-1db6f4f279ae",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      },
+      {
+        "rank": 5,
+        "document_id": "180",
+        "chunk_id": "86af094a-bcef-5067-b351-daeb68a3a091",
+        "source": "Leave_Policy.pdf",
+        "similarity": 1.0,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "186",
+        "chunk_id": "30a6dded-7798-575d-9de0-5ef8d3e04b40",
+        "vector_similarity": 0.602,
+        "keyword_score": 0.182,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.04,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.5772,
+        "content": "Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management dis"
+      },
+      {
+        "rank": 2,
+        "document_id": "175",
+        "chunk_id": "174cfdd9-5a29-5c86-9fc1-c234c4afb35d",
+        "vector_similarity": 0.0,
+        "keyword_score": 0.937,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.4328,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[1775056667582_Leave_Policy.pdf - Page 1]\nDocument ID: 186\nChunk ID: 30a6dded-7798-575d-9de0-5ef8d3e04b40\nContent:\nDocument 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. This outlines the eligibility principles, specific changes to work methods, benefits, and general guidelines. The administration and approvals will be based on management discretion and no claims can be made in part or full.\n\n[Leave_Policy.pdf - Page 3]\nDocument ID: 175\nChunk ID: 174cfdd9-5a29-5c86-9fc1-c234c4afb35d\nContent:\nEmployees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only.",
+    "generated_answer": "Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System. Leave Approval in such cases is basis HR & Line manager discretion only. To highlight the procedures, benefits, and responsibilities and specify the Company norms for availing leave. In calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Document 1775056667582_Leave_Policy.pdf Sections: Page 1 | Purpose | Scope Content: KB0044163 - Latest version The purpose of this Policy is to facilitate effective administration and management of employees' leave.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  },
+  {
+    "question": "What happens if leave is taken without approval?",
+    "retrieved_chunks": [
+      {
+        "rank": 1,
+        "document_id": "174",
+        "chunk_id": "1766d551-dc9e-5a2a-8a86-7c6b1acfe95a",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.6.5 Any leave (including commuted leave up to 60 days and leave not due) may be taken without medical certificate up to two years in continuation."
+      },
+      {
+        "rank": 2,
+        "document_id": "174",
+        "chunk_id": "749323df-e49e-5df6-b70a-7bbdb3d855fe",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.6.5 Any leave (including commuted leave up to 60 days and leave not due) may be taken without medical certificate up to two years in continuation."
+      },
+      {
+        "rank": 3,
+        "document_id": "188",
+        "chunk_id": "5246540a-c5e9-5916-a170-5196621fb5e4",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.6.5 Any leave (including commuted leave up to 60 days and leave not due) may be taken without medical certificate up to two years in continuation."
+      },
+      {
+        "rank": 4,
+        "document_id": "188",
+        "chunk_id": "a0805bb2-f8cd-5445-bb18-ec8963967506",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.6.5 Any leave (including commuted leave up to 60 days and leave not due) may be taken without medical certificate up to two years in continuation."
+      },
+      {
+        "rank": 5,
+        "document_id": "196",
+        "chunk_id": "65781301-468f-50f0-9e34-30f46993e7fa",
+        "source": "HR_POLICY.pdf",
+        "similarity": 1.0,
+        "content": "5.6.5 Any leave (including commuted leave up to 60 days and leave not due) may be taken without medical certificate up to two years in continuation."
+      }
+    ],
+    "reranked_chunks": [
+      {
+        "rank": 1,
+        "document_id": "175",
+        "chunk_id": "fb8bd3b3-b2c9-5cad-975b-d93a38aa3f03",
+        "vector_similarity": 0.6341,
+        "keyword_score": 0.7143,
+        "title_boost": 0.15,
+        "penalties": {
+          "section_penalty": 0.0,
+          "reference_penalty": 0.0,
+          "document_repeat_penalty": 0.0
+        },
+        "final_score": 0.7375,
+        "content": "Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only."
+      }
+    ],
+    "final_context": "[Leave_Policy.pdf - Page 3]\nDocument ID: 175\nChunk ID: fb8bd3b3-b2c9-5cad-975b-d93a38aa3f03\nContent:\nEmployees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Leave Approval in such cases is basis HR & Line manager discretion only.\n\n[Leave_Policy.pdf - Page 1]\nDocument ID: 175\nChunk ID: 4c92fd7a-4a89-5d3c-9db7-50f85882f7ee\nContent:\nIn calculating the leave as per the terms of this Policy, fraction of leave of half a day or more shall be treated as one full day's leave and fraction of less than half of the day shall be omitted. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.\n\n[Leave_Policy.pdf - Page 4]\nDocument ID: 175\nChunk ID: 168543de-7abd-5436-a80a-b5d35e6d44f5\nContent:\nbe prefixed and / or suffixed while availing bereavement leave Standard",
+    "generated_answer": "Leave Approval in such cases is basis HR & Line manager discretion only. Employees who have exhausted all their Privilege Leave and Casual Leave/Sick Leave along with any carry forward leave can apply Leave without pay with prior consent from HR. Standards / Rules / Guidelines and Procedures Leave Classification & Description: Employees are required to obtain prior approval as defined in the table below through the leave application system available in the time administration module of HR System.",
+    "issue_detected": "none_after_fix",
+    "fix_applied": "fixed_vector_collection_count_snapshot_loading, added_cold_start_lexical_sync_retry, empty_context_now_retries_instead_of_immediate_not_found, score_gate_passed_with_non_empty_context"
+  }
+]

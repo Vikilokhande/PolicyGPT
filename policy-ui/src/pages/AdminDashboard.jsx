@@ -4,9 +4,8 @@ import { useAuth } from "../context/AuthContext";
 import WorkspaceShell from "../layout/WorkspaceShell";
 import ToastViewport from "../layout/ToastViewport";
 import useAssistantWorkspace from "../hooks/useAssistantWorkspace";
-import VoiceAssistantLauncher from "../voice/VoiceAssistantLauncher";
 import { buildAnalyticsSnapshot } from "../services/analyticsService";
-import { updateHrRequest } from "../services/hrService";
+import { updateHrRequestStatus } from "../services/hrService";
 
 const EmployeeChat = lazy(() => import("./EmployeeChat"));
 const PolicyManagement = lazy(() => import("./PolicyManagement"));
@@ -66,10 +65,14 @@ export default function AdminDashboard() {
     setAnalyticsRevision((current) => current + 1);
   }
 
-  function handleRequestStatusChange(requestId, status) {
-    updateHrRequest(requestId, { status });
-    assistant.pushToast(`Request moved to ${status.replace("_", " ")}.`);
-    setAnalyticsRevision((current) => current + 1);
+  async function handleRequestStatusChange(requestId, status) {
+    try {
+      await updateHrRequestStatus(requestId, status, token);
+      assistant.pushToast(`Request moved to ${status.replace("_", " ")}.`);
+      setAnalyticsRevision((current) => current + 1);
+    } catch {
+      assistant.pushToast("Failed to update request status.", "error");
+    }
   }
 
   const sidebarSections = [
@@ -89,6 +92,7 @@ export default function AdminDashboard() {
   ];
 
   const accountItems = [
+    { label: "Voice Assistant", to: "/voice", icon: "AudioLines", className: "sidebarLinkVoice" },
     { label: "Settings", to: "/admin/settings", icon: "Settings" },
     { label: "Profile", to: "/admin/profile", icon: "UserRound" },
   ];
@@ -136,7 +140,13 @@ export default function AdminDashboard() {
               path="policies"
               element={
                 <PolicyManagement
-                  documents={Array.isArray(assistant.documents) ? assistant.documents.filter((document) => document.origin !== "reference") : []}
+                  documents={Array.isArray(assistant.documents) ? assistant.documents.filter((document) => {
+                    // "Policies" section = personal / user-uploaded docs only (NOT company policy docs)
+                    if (document.origin === "reference") return false;
+                    // Exclude company-scoped docs (document_type === "policy" / source_type === "company")
+                    if (document.scopeLabel === "Company policy" || document.source_type === "company") return false;
+                    return document.temporary || document.origin === "upload";
+                  }) : []}
                   initialUploadFile={location.state?.uploadFile || null}
                   onUploadComplete={handlePolicyUpload}
                   onDocumentAction={assistant.runDocumentAction}
@@ -164,8 +174,7 @@ export default function AdminDashboard() {
               path="requests"
               element={
                 <AdminRequestsPage
-                  requests={snapshot.requests}
-                  onUpdateStatus={handleRequestStatusChange}
+                  token={token}
                 />
               }
             />
@@ -238,7 +247,6 @@ export default function AdminDashboard() {
       </WorkspaceShell>
 
       <ToastViewport toasts={assistant.toasts} />
-      <VoiceAssistantLauncher onClick={() => navigate("/voice")} />
     </>
   );
 }

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from . import config
 from .normalization import (
     candidate_sort_key,
@@ -44,10 +46,120 @@ def _token_similarity(left_text: str, right_text: str) -> float:
     return max(0.0, min(1.0, intersection / union))
 
 
+_PAGE_SIGNAL_TERM_RE = re.compile(r"[a-z0-9]+")
+_PAGE_SIGNAL_TERMS = {
+    "approval", "application", "basic", "carry", "casual", "combined",
+    "consent", "encashment", "entitlement", "forward", "holiday",
+    "holidays", "lapse", "lapses", "pay", "prefixed", "prior",
+    "privilege", "salary", "sick", "suffixed", "unplanned", "unused",
+    "without",
+}
+
+
+def _page_signal_terms(text: str) -> set[str]:
+    return {
+        token
+        for token in _PAGE_SIGNAL_TERM_RE.findall(str(text or "").lower())
+        if token in _PAGE_SIGNAL_TERMS
+    }
+
+
+def _page_numbers(text: str) -> set[str]:
+    return set(re.findall(r"\b\d+(?:\.\d+)?\b", str(text or "")))
+
+
+def _documents_are_complementary_same_page(left_document, right_document) -> bool:
+    left_text = document_text(left_document)
+    right_text = document_text(right_document)
+    if not left_text or not right_text:
+        return False
+
+    left_numbers = _page_numbers(left_text)
+    right_numbers = _page_numbers(right_text)
+    if left_numbers != right_numbers and (left_numbers or right_numbers):
+        return True
+
+    left_terms = _page_signal_terms(left_text)
+    right_terms = _page_signal_terms(right_text)
+    if not left_terms or not right_terms:
+        return False
+
+    shared_terms = left_terms & right_terms
+    distinct_terms = left_terms ^ right_terms
+    return bool(distinct_terms) and len(shared_terms) <= 1
+
+
 def text_similarity(left_text: str, right_text: str) -> float:
     if _embedding_text_similarity is not None:
         return _embedding_text_similarity(left_text, right_text)
     return _token_similarity(left_text, right_text)
+
+
+def collapse_page_items(
+    items,
+    *,
+    document_getter,
+    score_getter,
+    similarity_threshold: float = config.NEAR_DUPLICATE_SIMILARITY_THRESHOLD,
+):
+    item_list = list(items or [])
+    collapsed_by_page = {}
+    passthrough_items = []
+    removed_page_duplicates = 0
+
+    for item in item_list:
+        document = document_getter(item)
+        if document is None:
+            continue
+
+        page_key = document_page_key(document)
+        if not _has_page_identity(page_key):
+            passthrough_items.append(item)
+            continue
+
+        current_text = document_text(document)
+        current_hash = document_text_hash(document)
+        kept_items = collapsed_by_page.setdefault(page_key, [])
+        replaced_duplicate = False
+
+        for index, existing_item in enumerate(list(kept_items)):
+            existing_document = document_getter(existing_item)
+            if existing_document is None:
+                continue
+            existing_text = document_text(existing_document)
+            existing_hash = document_text_hash(existing_document)
+            same_hash = bool(current_hash and current_hash == existing_hash)
+            near_duplicate = bool(
+                current_text
+                and existing_text
+                and text_similarity(current_text, existing_text) >= similarity_threshold
+            )
+            if not same_hash and not near_duplicate and _documents_are_complementary_same_page(existing_document, document):
+                continue
+
+            current_score = _safe_float(score_getter(item))
+            existing_score = _safe_float(score_getter(existing_item))
+            if current_score > existing_score:
+                kept_items[index] = item
+            removed_page_duplicates += 1
+            replaced_duplicate = True
+            break
+
+        if not replaced_duplicate:
+            kept_items.append(item)
+
+    collapsed_items = [
+        kept_item
+        for page_items in collapsed_by_page.values()
+        for kept_item in page_items
+    ] + passthrough_items
+    dedupe_info = {
+        "input_count": len(item_list),
+        "output_count": len(collapsed_items),
+        "removed_page_duplicates": removed_page_duplicates,
+        "deduplicated": bool(removed_page_duplicates > 0),
+    }
+    return collapsed_items, dedupe_info
 
 
 def collapse_items(

@@ -43,6 +43,30 @@ import { getAdminAnalytics, getHrAnalytics } from "../services/analyticsService"
 
 const SIDEBAR_STORAGE_KEY = "docktalk-sidebar-collapsed";
 
+function sourcesToSearchText(sources) {
+  return (sources || [])
+    .map((source) => {
+      if (typeof source === "string") {
+        return source;
+      }
+
+      if (source && typeof source === "object") {
+        return (
+          source.document_name ||
+          source.documentName ||
+          source.title ||
+          source.name ||
+          source.source ||
+          ""
+        );
+      }
+
+      return "";
+    })
+    .filter(Boolean)
+    .join(" ");
+}
+
 function ToastStack({ toasts }) {
   return (
     <div className="toastStack">
@@ -276,7 +300,7 @@ export default function AppLayout({ portal = "employee", initialSection = "dashb
     const query = globalSearch.toLowerCase();
     return (activeSession?.messages || []).filter((message) => {
       const content =
-        `${message.content} ${(message.sources || []).join(" ")} ${message.documentName || ""} ${message.documentId || ""}`
+        `${message.content} ${sourcesToSearchText(message.sources)} ${message.documentName || ""} ${message.documentId || ""}`
           .toLowerCase();
       return content.includes(query);
     });

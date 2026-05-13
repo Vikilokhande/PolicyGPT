@@ -31,9 +31,9 @@ export default function VoiceAssistantPage() {
           </div>
           <h1>Start once. Speak naturally. Interrupt instantly.</h1>
           <p>
-            The frontend now dispatches stable speech early, cancels stale requests, keeps
-            Personal, Company, and Hybrid routing on the existing backend path, and starts
-            spoken replies as soon as enough answer text arrives.
+            The frontend now records each spoken turn, sends it through Whisper
+            transcription, keeps Personal, Company, and Hybrid routing on the existing
+            backend path, and speaks the answer back as soon as it returns.
           </p>
         </div>
 

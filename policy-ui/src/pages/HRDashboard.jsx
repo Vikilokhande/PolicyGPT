@@ -11,125 +11,150 @@ import {
 function MetricTile({ label, value }) {
   return (
     <div
-      className="surfaceStat"
       style={{
-        minWidth: 0,
-        padding: 16,
-        borderRadius: 16,
-        background: "rgba(148, 163, 184, 0.05)",
+        padding: "16px 18px",
+        borderRadius: 12,
+        background: "rgba(255,255,255,0.03)",
+        border: "1px solid rgba(255,255,255,0.06)",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
       }}
     >
-      <span style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.04em" }}>{label}</span>
-      <strong style={{ fontSize: 24, marginTop: 8 }}>{value}</strong>
+      <span style={{
+        fontSize: 13, color: "#8e8ea0", fontWeight: 500,
+        textTransform: "uppercase", letterSpacing: "0.04em",
+      }}>
+        {label}
+      </span>
+      <strong style={{ fontSize: 24, fontWeight: 700, color: "#ececf1" }}>
+        {value}
+      </strong>
     </div>
   );
 }
 
 function RankedList({ title, subtitle, items, valueSuffix }) {
   return (
-    <section className="glassPanel" style={{ padding: 18 }}>
-      <div className="sectionHeading" style={{ marginBottom: 12 }}>
-        <div>
-          <h3>{title}</h3>
-          <p>{subtitle}</p>
-        </div>
-      </div>
+    <div style={{
+      padding: 18, borderRadius: 12,
+      background: "rgba(255,255,255,0.03)",
+      border: "1px solid rgba(255,255,255,0.06)",
+    }}>
+      <h3 style={{ margin: "0 0 2px", fontSize: 15, fontWeight: 600, color: "#ececf1" }}>
+        {title}
+      </h3>
+      <p style={{ margin: "0 0 14px", fontSize: 13, color: "#8e8ea0" }}>
+        {subtitle}
+      </p>
 
-      <div className="rankList">
-        {items.length ? (
-          items.map((item) => (
-            <div key={item.label || item.topic} className="rankItem" style={{ padding: 10 }}>
-              <strong>{item.label || item.topic}</strong>
-              <span>{item.value} {valueSuffix}</span>
+      {items.length ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {items.map((item) => (
+            <div
+              key={item.label || item.topic}
+              style={{
+                display: "flex", justifyContent: "space-between", alignItems: "center",
+                padding: "10px 12px", borderRadius: 8,
+                background: "rgba(255,255,255,0.03)",
+                border: "1px solid rgba(255,255,255,0.04)",
+              }}
+            >
+              <span style={{ fontSize: 14, fontWeight: 500, color: "#ececf1" }}>
+                {item.label || item.topic}
+              </span>
+              <span style={{ fontSize: 13, color: "#8e8ea0" }}>
+                {item.value} {valueSuffix}
+              </span>
             </div>
-          ))
-        ) : (
-          <div className="emptyStateCard">
-            <strong>No data yet</strong>
-            <span>Activity will appear here as users interact with the workspace.</span>
+          ))}
+        </div>
+      ) : (
+        <div style={{ padding: "24px 16px", textAlign: "center" }}>
+          <div style={{ fontSize: 14, fontWeight: 500, color: "#ececf1", marginBottom: 4 }}>
+            No data yet
           </div>
-        )}
-      </div>
-    </section>
+          <div style={{ fontSize: 13, color: "#6b6b7b" }}>
+            Activity will appear here as users interact with the workspace.
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
 export default function HRDashboard({ snapshot }) {
   return (
-    <div className="pageStack" style={{ gap: 18 }}>
-      <div className="sectionHeading" style={{ marginBottom: 0 }}>
-        <div>
-          <span className="eyebrow">Analytics</span>
-          <h3>HR workspace insights</h3>
-          <p>Monitor usage, queries, and recent activity in a compact layout.</p>
-        </div>
+    <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
+      <div>
+        <h2 style={{ margin: "0 0 4px", fontSize: 20, fontWeight: 600, color: "#ececf1" }}>
+          HR Workspace Insights
+        </h2>
+        <p style={{ margin: 0, fontSize: 14, color: "#8e8ea0" }}>
+          Monitor usage, queries, and recent activity.
+        </p>
       </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-          gap: 12,
-        }}
-      >
+      {/* Metric tiles */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 10 }}>
         {snapshot.metrics.map((metric) => (
           <MetricTile key={metric.label} label={metric.label} value={metric.value} />
         ))}
       </div>
 
-      <section className="glassPanel" style={{ padding: 18 }}>
-        <div className="sectionHeading" style={{ marginBottom: 12 }}>
-          <div>
-            <h3>Queries per day</h3>
-            <p>Recent employee question activity.</p>
-          </div>
-        </div>
+      {/* Chart */}
+      <div style={{
+        padding: 18, borderRadius: 12,
+        background: "rgba(255,255,255,0.03)",
+        border: "1px solid rgba(255,255,255,0.06)",
+      }}>
+        <h3 style={{ margin: "0 0 2px", fontSize: 15, fontWeight: 600, color: "#ececf1" }}>
+          Queries Per Day
+        </h3>
+        <p style={{ margin: "0 0 16px", fontSize: 13, color: "#8e8ea0" }}>
+          Recent employee question activity.
+        </p>
 
-        <ResponsiveContainer width="100%" height={240}>
+        <ResponsiveContainer width="100%" height={220}>
           <AreaChart data={snapshot.queryTrend}>
             <defs>
               <linearGradient id="queriesGradientCompact" x1="0" x2="0" y1="0" y2="1">
-                <stop offset="0%" stopColor="#4f8cff" stopOpacity={0.42} />
-                <stop offset="100%" stopColor="#4f8cff" stopOpacity={0.02} />
+                <stop offset="0%" stopColor="#5b9cf6" stopOpacity={0.3} />
+                <stop offset="100%" stopColor="#5b9cf6" stopOpacity={0.02} />
               </linearGradient>
             </defs>
-            <CartesianGrid stroke="rgba(148, 163, 184, 0.14)" vertical={false} />
-            <XAxis dataKey="label" tick={{ fill: "#91a4c7", fontSize: 11 }} />
-            <YAxis tick={{ fill: "#91a4c7", fontSize: 11 }} allowDecimals={false} />
+            <CartesianGrid stroke="rgba(255,255,255,0.04)" vertical={false} />
+            <XAxis dataKey="label" tick={{ fill: "#6b6b7b", fontSize: 11 }} axisLine={false} tickLine={false} />
+            <YAxis tick={{ fill: "#6b6b7b", fontSize: 11 }} allowDecimals={false} axisLine={false} tickLine={false} />
             <Tooltip
               contentStyle={{
-                background: "rgba(8, 15, 28, 0.96)",
-                border: "1px solid rgba(148, 163, 184, 0.16)",
-                borderRadius: 16,
+                background: "#1a1b26",
+                border: "1px solid rgba(255,255,255,0.08)",
+                borderRadius: 10,
+                fontSize: 13,
               }}
             />
             <Area
               type="monotone"
               dataKey="value"
-              stroke="#4f8cff"
+              stroke="#5b9cf6"
               fill="url(#queriesGradientCompact)"
               strokeWidth={2}
             />
           </AreaChart>
         </ResponsiveContainer>
-      </section>
+      </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-          gap: 16,
-        }}
-      >
+      {/* Ranked lists */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 16 }}>
         <RankedList
-          title="Top topics"
+          title="Top Topics"
           subtitle="What employees search for most."
           items={snapshot.topTopics}
           valueSuffix="searches"
         />
-
         <RankedList
-          title="Recent activity"
+          title="Recent Activity"
           subtitle="Most active people and request/query volume."
           items={snapshot.userActivity}
           valueSuffix="interactions"

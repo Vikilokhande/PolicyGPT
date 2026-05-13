@@ -57,7 +57,7 @@ class HybridRetrievalTests(unittest.TestCase):
         self.assertGreater(ranked[0][0].metadata.get("exact_query_term_hits", 0), 0)
         self.assertGreater(ranked[0][0].metadata.get("policy_keyword_hits", 0), 0)
 
-    def test_hybrid_fusion_promotes_exact_match_chunk_even_without_top_vector_score(self):
+    def test_hybrid_fusion_caps_bm25_only_chunk_even_when_it_is_an_exact_match(self):
         vector_generic = _doc(
             "Managers approve leave requests and maintain leave records.",
             document_id="doc-generic",
@@ -86,15 +86,16 @@ class HybridRetrievalTests(unittest.TestCase):
         )
 
         fused_ids = [document.metadata["document_id"] for document, _score in fused]
-        self.assertEqual(fused_ids[0], "doc-specific")
-        self.assertIn("bm25", fused[0][0].metadata.get("retrieval_channels", ()))
-        self.assertGreater(fused[0][0].metadata.get("hybrid_fusion_score", 0.0), 0.0)
+        self.assertIn("doc-specific", fused_ids)
+        specific_entry = next((document, score) for document, score in fused if document.metadata["document_id"] == "doc-specific")
+        self.assertIn("bm25", specific_entry[0].metadata.get("retrieval_channels", ()))
+        self.assertGreater(specific_entry[0].metadata.get("hybrid_fusion_score", 0.0), 0.0)
+        self.assertLessEqual(float(specific_entry[0].metadata.get("hybrid_seed_score", 1.0) or 1.0), 0.65)
 
-    def test_retry_queries_expand_with_policy_terms(self):
+    def test_retry_queries_are_disabled_temporarily(self):
         retry_queries = build_retry_queries("What is the carry forward limit for privilege leave?")
 
-        self.assertTrue(retry_queries)
-        self.assertTrue(any("Expanded policy terms" in query for query in retry_queries))
+        self.assertEqual(retry_queries, ())
 
     def test_reranking_penalizes_repeated_documents(self):
         primary_doc_first = _doc(

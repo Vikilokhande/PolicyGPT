@@ -176,9 +176,22 @@ def get_current_user(
         logger.warning("Auth rejected: %s", exc.detail)
         raise
 
+    user = None
+    raw_user_id = payload.get("user_id")
+    if raw_user_id not in (None, ""):
+        try:
+            user = db.query(User).filter(User.id == int(raw_user_id)).first()
+        except (TypeError, ValueError) as exc:
+            logger.warning("Auth rejected: invalid user_id in token")
+            raise HTTPException(401, "Invalid token") from exc
+
+    if user:
+        logger.info("Auth accepted for user_id=%s username=%s", user.id, user.username)
+        return user
+
     username = str(payload.get("username") or "").strip()
     if not username:
-        logger.warning("Auth rejected: token missing username")
+        logger.warning("Auth rejected: token missing username and valid user_id")
         raise HTTPException(401, "Invalid token")
 
     user = db.query(User).filter(User.username == username).first()

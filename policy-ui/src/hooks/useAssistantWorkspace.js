@@ -12,6 +12,7 @@ import {
   getSessionTitleFromText,
   hydrateServerHistory,
   loadChatState,
+  migrateChatStateToScope,
   promoteSessionToConversation,
   renameSession,
   saveChatState,
@@ -35,9 +36,9 @@ const HISTORY_POLL_INTERVAL_MS = 20000;
 const DOCUMENT_POLL_INTERVAL_MS = 30000;
 const PROGRESS_PHASES = [
   { delay: 0, phase: "thinking", label: "DockTalk is thinking" },
-  { delay: 2000, phase: "searching", label: "Searching documents" },
-  { delay: 5000, phase: "analyzing", label: "Analyzing policies" },
-  { delay: 10000, phase: "generating", label: "Generating answer" },
+  { delay: 800, phase: "searching", label: "Searching documents" },
+  { delay: 2000, phase: "analyzing", label: "Analyzing policies" },
+  { delay: 4000, phase: "generating", label: "Generating answer" },
 ];
 const STREAM_STATUS_LABELS = {
   searching: "Searching documents...",
@@ -45,6 +46,30 @@ const STREAM_STATUS_LABELS = {
   generating: "Generating answer...",
   verifying: "Verifying sources...",
 };
+
+function sourcesToSearchText(sources) {
+  return (sources || [])
+    .map((source) => {
+      if (typeof source === "string") {
+        return source;
+      }
+
+      if (source && typeof source === "object") {
+        return (
+          source.document_name ||
+          source.documentName ||
+          source.title ||
+          source.name ||
+          source.source ||
+          ""
+        );
+      }
+
+      return "";
+    })
+    .filter(Boolean)
+    .join(" ");
+}
 
 const INITIAL_ACTIVE_QUERY_STATE = {
   activeConversationId: null,
@@ -349,7 +374,10 @@ export default function useAssistantWorkspace({
       return;
     }
 
-    const loadedState = ensureActiveSession(loadChatState(user));
+    // Migrate old unscoped data to 'company' scope on first load
+    migrateChatStateToScope(user);
+
+    const loadedState = ensureActiveSession(loadChatState(user, serviceMode));
     const loadedMessagesState = {
       sessions: loadedState.sessions,
       activeSessionId: loadedState.activeSessionId,
@@ -387,7 +415,7 @@ export default function useAssistantWorkspace({
       lastHistorySyncAt: loadedState.historyHydrated ? new Date().toISOString() : null,
     }));
     setHydrated(true);
-  }, [role, user]);
+  }, [role, user, serviceMode]);
 
   useEffect(() => {
     if (!user || !hydrated) {
@@ -400,9 +428,10 @@ export default function useAssistantWorkspace({
         chatMessagesState,
         localDocumentState,
         Boolean(historySyncState.lastHistorySyncAt)
-      )
+      ),
+      serviceMode
     );
-  }, [chatMessagesState, historySyncState.lastHistorySyncAt, hydrated, localDocumentState, user]);
+  }, [chatMessagesState, historySyncState.lastHistorySyncAt, hydrated, localDocumentState, serviceMode, user]);
 
   const refreshHistory = useCallback(
     async ({ silent = false } = {}) => {
@@ -651,7 +680,7 @@ export default function useAssistantWorkspace({
     const query = searchValue.toLowerCase();
     return messages.filter((message) => {
       const content =
-        `${message.content || ""} ${(message.sources || []).join(" ")} ${message.documentName || ""} ${message.documentId || ""}`
+        `${message.content || ""} ${sourcesToSearchText(message.sources)} ${message.documentName || ""} ${message.documentId || ""}`
           .toLowerCase();
       return content.includes(query);
     });
@@ -802,8 +831,25 @@ export default function useAssistantWorkspace({
         payload,
         token,
         (partialAnswer) => {
+          const isFirstChunk = !streamedMessageIdsRef.current.has(assistantMessage.id);
           streamedMessageIdsRef.current.add(assistantMessage.id);
           streamedAnswerBuffersRef.current[assistantMessage.id] = partialAnswer || "";
+
+          // On first arriving token, immediately clear the progress phase
+          // and show "Streaming" so users see instant response feedback
+          if (isFirstChunk) {
+            clearProgressTimers();
+            setActiveQueryState((current) =>
+              current.isGenerating
+                ? { ...current, phase: "streaming" }
+                : current
+            );
+            setWorkspaceUiState((current) => ({
+              ...current,
+              status: "PROCESSING",
+              phaseLabel: "Streaming answer...",
+            }));
+          }
 
           setChatMessagesState((current) =>
             fromServiceState(

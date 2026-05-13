@@ -1,5 +1,26 @@
 export const CHAT_STORAGE_PREFIX = "policygpt-chat-state";
 
+function getSourceDisplayText(source) {
+  if (typeof source === "string") {
+    return source.split(/[\\/]/).pop() || source;
+  }
+
+  if (source && typeof source === "object") {
+    const documentName =
+      source.document_name ||
+      source.documentName ||
+      source.title ||
+      source.name ||
+      source.source ||
+      "";
+    if (documentName) {
+      return String(documentName).split(/[\\/]/).pop() || String(documentName);
+    }
+  }
+
+  return "";
+}
+
 function uniqueId(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -21,9 +42,21 @@ function withSortedSessions(sessions) {
     );
 }
 
-export function getChatStorageKey(user) {
+export function getChatStorageKey(user, scope) {
   const userKey = user?.employee_id || user?.username || "anonymous";
-  return `${CHAT_STORAGE_PREFIX}:${userKey}`;
+  const scopeKey = scope ? `:${scope}` : "";
+  return `${CHAT_STORAGE_PREFIX}${scopeKey}:${userKey}`;
+}
+
+/**
+ * Migrate unscoped chat state to 'company' scope (one-time).
+ */
+export function migrateChatStateToScope(user) {
+  const oldKey = getChatStorageKey(user);
+  const newKey = getChatStorageKey(user, "company");
+  if (!localStorage.getItem(newKey) && localStorage.getItem(oldKey)) {
+    localStorage.setItem(newKey, localStorage.getItem(oldKey));
+  }
 }
 
 export function getSessionTitleFromText(value) {
@@ -160,8 +193,8 @@ function normalizeState(parsed) {
   };
 }
 
-export function loadChatState(user) {
-  const storageKey = getChatStorageKey(user);
+export function loadChatState(user, scope) {
+  const storageKey = getChatStorageKey(user, scope);
   const raw = localStorage.getItem(storageKey);
 
   if (!raw) {
@@ -176,8 +209,8 @@ export function loadChatState(user) {
   }
 }
 
-export function saveChatState(user, state) {
-  localStorage.setItem(getChatStorageKey(user), JSON.stringify(state));
+export function saveChatState(user, state, scope) {
+  localStorage.setItem(getChatStorageKey(user, scope), JSON.stringify(state));
 }
 
 export function ensureActiveSession(state) {
@@ -563,7 +596,7 @@ export function getSessionContextLabel(session) {
 
   return (
     contextMessage.documentName ||
-    contextMessage.sources?.[0] ||
+    getSourceDisplayText(contextMessage.sources?.[0]) ||
     contextMessage.documentId ||
     ""
   );
@@ -584,7 +617,7 @@ export function getDocumentInventory(state) {
     session.messages.forEach((message) => {
       const referencedNames = [
         ...(message.documentName ? [message.documentName] : []),
-        ...(message.sources || []),
+        ...(message.sources || []).map(getSourceDisplayText).filter(Boolean),
       ];
 
       referencedNames.forEach((name) => {

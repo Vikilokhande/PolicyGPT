@@ -81,14 +81,27 @@ def lexical_candidates(
             if str(entry.get("document_id") or "").strip() == requested_document_id
         ]
 
-    if len(candidate_entries) > 100:
+    if len(candidate_entries) > 50:
         candidate_entries = sorted(
             candidate_entries,
             key=lambda item: float(item.get("score", 0.0) or 0.0),
             reverse=True,
-        )[:100]
+        )[:50]
 
-    candidate_entries = filter_relevant_entries(candidate_entries)
+    filtered_candidate_entries = filter_relevant_entries(candidate_entries)
+    if not filtered_candidate_entries and candidate_entries:
+        filtered_candidate_entries = sorted(
+            candidate_entries,
+            key=lambda item: float(item.get("combined_relevance", item.get("score", 0.0)) or 0.0),
+            reverse=True,
+        )[:3]
+        log_pipeline_trace(
+            stage="lexical_filter_fallback",
+            input_count=len(candidate_entries),
+            output_count=len(filtered_candidate_entries),
+            removed_reason="filter_relevant_entries_empty_using_top3",
+        )
+    candidate_entries = filtered_candidate_entries
     if scope == "my-document":
         candidate_entries = sorted(
             candidate_entries,

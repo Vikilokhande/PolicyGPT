@@ -78,18 +78,6 @@ function parseSseEvent(block) {
   return { event, data };
 }
 
-function refreshSourcesInBackground(payload, token, onMetadata) {
-  window.setTimeout(() => {
-    void getPolicySources(payload, token)
-      .then((metadata) => {
-        onMetadata?.(metadata);
-      })
-      .catch(() => {
-        // Keep the streamed answer visible even if source hydration fails later.
-      });
-  }, 0);
-}
-
 function parseQueryMetadata(response) {
   const rawBoxes = response.headers.get("X-Highlight-Boxes");
   const rawSources = response.headers.get("X-Sources");
@@ -114,12 +102,40 @@ function parseQueryMetadata(response) {
 
   return {
     sources,
+    questionId: response.headers.get("X-Question-Id") || "",
     documentName: response.headers.get("X-Document-Name") || "",
     documentId: response.headers.get("X-Document-Id") || "",
     pageNumber: Number(response.headers.get("X-Page-Number")) || null,
     highlightedPdfPath: response.headers.get("X-Highlighted-Pdf-Path") || "",
     sourceLink: response.headers.get("X-Source-Link") || "",
     highlightBoxes,
+  };
+}
+
+function normalizeAnswerPayloadMetadata(answerPayload = {}) {
+  return {
+    questionId: answerPayload.question_id || answerPayload.questionId || "",
+    question: answerPayload.question || "",
+    answer: answerPayload.answer || "",
+    source: answerPayload.source || null,
+    sources: answerPayload.sources || [],
+    supportingChunks:
+      answerPayload.supporting_chunks ||
+      answerPayload.supportingChunks ||
+      [],
+    documentName: answerPayload.document_name || answerPayload.documentName || "",
+    documentId: answerPayload.document_id || answerPayload.documentId || "",
+    pageNumber: answerPayload.page_number ?? answerPayload.pageNumber ?? null,
+    highlightedPdfPath:
+      answerPayload.highlighted_pdf_path ||
+      answerPayload.highlightedPdfPath ||
+      "",
+    sourceLink: answerPayload.source_link || answerPayload.sourceLink || "",
+    highlightBoxes:
+      answerPayload.highlight_boxes || answerPayload.highlightBoxes || [],
+    answerReason: answerPayload.answer_reason || answerPayload.answerReason || "",
+    answerSource: answerPayload.answer_source || answerPayload.answerSource || "",
+    cacheHit: Boolean(answerPayload.cache_hit ?? answerPayload.cacheHit),
   };
 }
 
@@ -207,7 +223,9 @@ export async function askPolicyQuestion(
     throw new Error("Streaming is not available for this response.");
   }
 
-  onMetadata?.(parseQueryMetadata(response));
+  const initialMetadata = parseQueryMetadata(response);
+  let currentQuestionId = initialMetadata.questionId || "";
+  onMetadata?.(initialMetadata);
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -241,6 +259,14 @@ export async function askPolicyQuestion(
           const parsed = parseSseEvent(rawBlock);
           const payloadData = parsed.data || {};
           const eventType = payloadData.type || parsed.event;
+          const eventQuestionId = payloadData.question_id || payloadData.questionId || "";
+
+          if (eventQuestionId) {
+            if (currentQuestionId && eventQuestionId !== currentQuestionId) {
+              continue;
+            }
+            currentQuestionId = eventQuestionId;
+          }
 
           if (eventType === "status") {
             onEvent?.(payloadData);
@@ -250,11 +276,36 @@ export async function askPolicyQuestion(
           if (eventType === "token") {
             const nextChunk = payloadData.chunk ?? payloadData.token ?? "";
             fullText += nextChunk;
-            onChunk(fullText);
+            onChunk(fullText, {
+              questionId: currentQuestionId,
+              question: payloadData.question || "",
+              answer: fullText,
+            });
             continue;
           }
 
           if (eventType === "complete" || payloadData.done) {
+            const finalMetadata = normalizeAnswerPayloadMetadata(
+              payloadData.answer_payload || {}
+            );
+            if (finalMetadata.questionId) {
+              currentQuestionId = finalMetadata.questionId;
+            }
+            const completedAnswer =
+              finalMetadata.answer || payloadData.answer || "";
+            if (completedAnswer && completedAnswer !== fullText) {
+              fullText = completedAnswer;
+              onChunk(fullText, {
+                questionId: currentQuestionId,
+                question: finalMetadata.question || payloadData.question || "",
+                answer: fullText,
+              });
+            }
+            onMetadata?.({
+              ...initialMetadata,
+              ...finalMetadata,
+              questionId: currentQuestionId,
+            });
             onEvent?.(payloadData);
             streamFinished = true;
             await reader.cancel().catch(() => {});
@@ -264,7 +315,11 @@ export async function askPolicyQuestion(
           if (eventType === "error") {
             if (payloadData.partial_answer) {
               fullText = payloadData.partial_answer;
-              onChunk(fullText);
+              onChunk(fullText, {
+                questionId: currentQuestionId,
+                question: payloadData.question || "",
+                answer: fullText,
+              });
             }
 
             terminalError = new Error(
@@ -299,8 +354,6 @@ export async function askPolicyQuestion(
       );
     }
 
-    refreshSourcesInBackground(payload, token, onMetadata);
-
     if (terminalError && !fullText) {
       throw terminalError;
     }
@@ -318,7 +371,11 @@ export async function askPolicyQuestion(
       }
 
       fullText += decoder.decode(value, { stream: true });
-      onChunk(fullText);
+      onChunk(fullText, {
+        questionId: currentQuestionId,
+        question: initialMetadata.question || "",
+        answer: fullText,
+      });
     }
   } catch (error) {
     if (error?.name === "AbortError" || requestOptions?.signal?.aborted) {
@@ -335,14 +392,12 @@ export async function askPolicyQuestion(
       );
     }
 
-    throw new Error(
-      error?.message
-        ? `The backend connection was interrupted: ${error.message}`
-        : "The backend connection was interrupted while streaming the answer."
-    );
+      throw new Error(
+        error?.message
+          ? `The backend connection was interrupted: ${error.message}`
+          : "The backend connection was interrupted while streaming the answer."
+      );
   }
-
-  refreshSourcesInBackground(payload, token, onMetadata);
 
   console.debug("frontend_final_render", { answer: fullText });
   return fullText;

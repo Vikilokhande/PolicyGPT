@@ -124,16 +124,6 @@ def retrieve_documents(
         user_id=requested_user_id,
         user_role=normalized_user_role,
     )
-    cached_payload = RETRIEVAL_RESULT_CACHE.get(cache_key)
-    cached_documents = None
-    cached_diagnostics = None
-    if isinstance(cached_payload, dict):
-        cached_documents = list(cached_payload.get("documents") or [])
-        cached_diagnostics = _retrieval_diagnostics_for_documents(
-            cached_documents,
-            cached_payload.get("diagnostics"),
-        )
-
     documents, service_diagnostics = _service_retrieve_documents(
         question,
         normalized_user_role,
@@ -145,9 +135,6 @@ def retrieve_documents(
     )
     documents = list(documents)
     diagnostics = _retrieval_diagnostics_for_documents(documents, service_diagnostics)
-    if not documents and cached_documents:
-        documents = cached_documents
-        diagnostics = cached_diagnostics or diagnostics
     if diagnostics["score_gate_decision"] == "passed":
         RETRIEVAL_RESULT_CACHE.set(
             cache_key,

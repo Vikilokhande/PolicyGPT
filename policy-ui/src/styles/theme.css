@@ -14,24 +14,13 @@ body {
   margin: 0;
   color: var(--text);
   font-family: var(--font-sans);
-  background:
-    radial-gradient(circle at top left, rgba(79, 140, 255, 0.16), transparent 28%),
-    radial-gradient(circle at 82% 12%, rgba(38, 198, 195, 0.16), transparent 24%),
-    linear-gradient(180deg, #071120 0%, #06101d 100%);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  background-image:
-    linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(circle at center, black 45%, transparent 100%);
-  pointer-events: none;
+  display: none;
 }
 
 a {
@@ -46,11 +35,11 @@ select {
 }
 
 button {
-  transition: transform 0.18s ease, opacity 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
 button:hover:not(:disabled) {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
 }
 
 button:disabled {
@@ -664,6 +653,15 @@ button:disabled {
   border-color: rgba(79, 140, 255, 0.24);
 }
 
+.sidebarLinkVoice {
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.16), rgba(38, 198, 195, 0.12));
+  border-color: rgba(79, 140, 255, 0.26);
+}
+
+.sidebarLinkVoice svg {
+  color: #7ed8ff;
+}
+
 .workspaceMain {
   flex: 1;
   min-width: 0;
@@ -864,7 +862,8 @@ button:disabled {
 }
 
 .workspaceContentChat {
-  padding: 12px 16px 14px;
+  padding: 0;
+  overflow: hidden;
 }
 
 .pageStack,
@@ -2330,7 +2329,7 @@ button:disabled {
     rgba(148, 163, 184, 0.08);
   border: 1px solid rgba(79, 140, 255, 0.2);
   color: #b7d2ff;
-  box-shadow: var(--shadow-glow-blue);
+  
 }
 
 .voiceMessage {
@@ -2581,9 +2580,10 @@ button:disabled {
   right: 28px;
   bottom: 136px;
   z-index: 9998;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   width: min(440px, calc(100vw - 32px));
   max-height: min(72vh, 680px);
-  flex-direction: column;
   gap: 16px;
   padding: 20px;
   border-radius: 28px;
@@ -2666,15 +2666,17 @@ button:disabled {
   background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(38, 198, 195, 0.14));
   border-color: rgba(79, 140, 255, 0.3);
   color: var(--text);
-  box-shadow: var(--shadow-glow-blue);
+  
 }
 
 .voiceTranscriptPanel {
   position: relative;
   z-index: 1;
   min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
 }
 
 .voiceTranscriptHeader {
@@ -2685,13 +2687,14 @@ button:disabled {
 }
 
 .voiceTranscriptScroller {
-  min-height: 280px;
-  max-height: min(44vh, 420px);
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding-right: 6px;
+  padding-bottom: 4px;
 }
 
 .voiceTranscriptEmpty {
@@ -2715,7 +2718,7 @@ button:disabled {
   border-radius: 18px;
   background: rgba(79, 140, 255, 0.12);
   color: #b7d2ff;
-  box-shadow: var(--shadow-glow-blue);
+  
 }
 
 .voiceBubble,
@@ -2745,9 +2748,10 @@ button:disabled {
 
 .voiceBubbleMeta {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .voiceBubbleMeta span {
@@ -2758,6 +2762,7 @@ button:disabled {
 .voiceBubble p {
   margin: 0;
   line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 
 .voiceInterimBubble {
@@ -2773,6 +2778,7 @@ button:disabled {
 .voiceStatusStrip {
   position: relative;
   z-index: 1;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -3709,40 +3715,30 @@ body {
   padding: 20px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
-  background:
-    linear-gradient(180deg, rgba(12, 18, 30, 0.96), rgba(9, 15, 26, 0.90));
-  transition: transform var(--transition-base), border-color var(--transition-base), box-shadow var(--transition-base);
+  background: var(--bg-secondary);
+  transition: border-color var(--transition-base);
   position: relative;
   overflow: hidden;
 }
 
 .metricCard::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, currentColor, transparent);
-  opacity: 0.3;
-  transition: opacity var(--transition-base);
+  display: none;
 }
 
 .metricCard:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-soft);
+  border-color: var(--border-strong);
 }
 
 .metricCardBlue { color: var(--blue); }
-.metricCardBlue:hover { border-color: var(--blue-mid); box-shadow: var(--shadow-glow-blue); }
+.metricCardBlue:hover { border-color: var(--blue-mid);  }
 .metricCardBlue .metricCardIcon { background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(79, 140, 255, 0.10)); }
 
 .metricCardTeal { color: var(--teal); }
-.metricCardTeal:hover { border-color: rgba(38, 198, 195, 0.24); box-shadow: var(--shadow-glow-teal); }
+.metricCardTeal:hover { border-color: rgba(38, 198, 195, 0.24); ; }
 .metricCardTeal .metricCardIcon { background: linear-gradient(135deg, rgba(38, 198, 195, 0.22), rgba(38, 198, 195, 0.10)); }
 
 .metricCardPurple { color: var(--purple); }
-.metricCardPurple:hover { border-color: rgba(124, 107, 255, 0.24); box-shadow: 0 0 24px rgba(124, 107, 255, 0.22); }
+.metricCardPurple:hover { border-color: rgba(124, 107, 255, 0.24); ; }
 .metricCardPurple .metricCardIcon { background: linear-gradient(135deg, rgba(124, 107, 255, 0.22), rgba(124, 107, 255, 0.10)); }
 
 .metricCardSlate { color: var(--text-muted); }
@@ -3832,29 +3828,18 @@ body {
   border-radius: var(--radius-lg);
   padding: 0;
   border: 1px solid var(--border);
-  background:
-    linear-gradient(180deg, rgba(12, 18, 30, 0.96), rgba(9, 15, 26, 0.92)),
-    linear-gradient(135deg, rgba(79, 140, 255, 0.05), rgba(38, 198, 195, 0.03));
-  backdrop-filter: blur(18px);
-  box-shadow: var(--shadow-soft);
+  background: var(--bg-secondary);
   transition: transform var(--transition-base), border-color var(--transition-base);
   overflow: hidden;
   position: relative;
 }
 
 .glassCardAccent::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: linear-gradient(90deg, var(--blue), var(--teal), var(--purple));
+  display: none;
 }
 
 .glassCard:hover {
-  transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.09);
+  border-color: var(--border-strong);
 }
 
 .glassCardClickable {
@@ -3934,9 +3919,7 @@ body {
 }
 
 .heroCard {
-  background:
-    linear-gradient(180deg, rgba(10, 18, 34, 0.98), rgba(8, 15, 28, 0.94)),
-    linear-gradient(135deg, rgba(79, 140, 255, 0.12), rgba(38, 198, 195, 0.08));
+  background: var(--bg-secondary);
 }
 
 .heroCardBody p {
@@ -4054,14 +4037,14 @@ body {
   padding: 16px;
   background:
     linear-gradient(180deg, rgba(12, 18, 30, 0.94), rgba(9, 15, 26, 0.88));
-  transition: transform var(--transition-base), border-color var(--transition-base), box-shadow var(--transition-base);
+  transition: border-color var(--transition-base);
   cursor: default;
 }
 
 .documentCard:hover {
   transform: translateY(-3px);
   border-color: rgba(79, 140, 255, 0.22);
-  box-shadow: var(--shadow-glow-blue);
+  
 }
 
 .documentCardFileIcon {

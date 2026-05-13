@@ -33,6 +33,17 @@ def _resolve_user(token: str, db) -> User:
         raise HTTPException(status_code=401, detail="Auth required")
 
     payload = read_token(token)
+    user = None
+    raw_user_id = payload.get("user_id")
+    if raw_user_id not in (None, ""):
+        try:
+            user = db.query(User).filter(User.id == int(raw_user_id)).first()
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=401, detail="Invalid token") from exc
+
+    if user:
+        return user
+
     username = payload.get("username")
     user = db.query(User).filter(User.username == username).first()
 
@@ -116,6 +127,16 @@ async def _relay_response_to_websocket(response: StreamingResponse, websocket: W
     await websocket.send_json({"done": True})
 
 
+def _invoke_handle_ask_request(question: str, request: Request, current_user: User):
+    query = Query(question=question)
+    return handle_ask_request(
+        query,
+        request,
+        current_user,
+        db_factory=SessionLocal,
+    )
+
+
 @router.websocket("/ws/voice")
 async def voice_ws(websocket: WebSocket):
     token = websocket.query_params.get("token", "").strip()
@@ -157,18 +178,19 @@ async def voice_ws(websocket: WebSocket):
             with SessionLocal() as db:
                 try:
                     current_user = _resolve_user(token, db)
-                    response = handle_ask_request(
-                        Query(question=question),
-                        _build_sse_request(),
-                        current_user,
-                        db,
-                    )
+                    response = _invoke_handle_ask_request(question, _build_sse_request(), current_user)
                     log_event("VOICE_STREAM_STARTED", user_id=user_id, role=user_role)
                     await _relay_response_to_websocket(response, websocket)
                     log_event("VOICE_STREAM_COMPLETED", user_id=user_id, role=user_role)
                 except WebSocketDisconnect:
                     raise
                 except HTTPException as exc:
+                    logger.warning(
+                        "Voice WebSocket HTTP error user_id=%s question=%s detail=%s",
+                        user_id,
+                        question[:200],
+                        exc.detail,
+                    )
                     await websocket.send_json(
                         {
                             "error": str(exc.detail or "Voice request failed."),
@@ -176,10 +198,14 @@ async def voice_ws(websocket: WebSocket):
                         }
                     )
                 except Exception as exc:
-                    logger.exception("Voice WebSocket request failed for user %s", user_id)
+                    logger.exception(
+                        "Voice WebSocket request failed for user %s question=%s",
+                        user_id,
+                        question[:200],
+                    )
                     await websocket.send_json(
                         {
-                            "error": "Voice service unavailable",
+                            "error": f"Voice service unavailable: {exc}",
                             "done": True,
                         }
                     )

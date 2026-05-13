@@ -8,7 +8,7 @@ from threading import RLock
 
 from . import config
 
-ANSWER_CACHE_VERSION = "v4_retrieval_quality"
+ANSWER_CACHE_VERSION = "v5_extractive_first"
 MIN_ANSWER_CACHE_RETRIEVED_CHUNKS = max(3, int(config.MIN_VECTOR_RESULTS_TO_KEEP))
 _INTERROGATIVE_CACHE_BYPASS_RE = re.compile(r"\b(?:what|how|when)\b", flags=re.IGNORECASE)
 

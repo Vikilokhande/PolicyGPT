@@ -1,4 +1,6 @@
 from pathlib import Path
+import time
+import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from langchain_community.document_loaders import PyPDFLoader
@@ -18,6 +20,11 @@ from backend.models import User
 from backend.pdf_utils import store_uploaded_pdf
 from backend.services.document_runtime_cache import refresh_document_runtime_cache
 from backend.services.document_service import update_embedding_result, upsert_document
+from backend.services.document_ingestion_guard import (
+    compute_document_hash,
+    detect_duplicates,
+    normalize_metadata_payload,
+)
 from backend.services.document_status import DOCUMENT_STATUS_INDEXING, public_document_status
 from backend.services.vector_context import register_document_context
 
@@ -33,9 +40,18 @@ async def upload(
     file: UploadFile = File(...),
     document_mode: str = Form(""),
     visibility: str = Form("private"),  # "private" (personal) or "company" (shared)
+    idempotency_key: str = Form(""),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    ingestion_started = time.perf_counter()
+    request_id = str(idempotency_key or uuid.uuid4().hex[:12]).strip() or uuid.uuid4().hex[:12]
+    try:
+        from backend.core.metrics import metrics_collector
+        metrics_collector.record_ingestion_attempt()
+    except Exception:
+        pass
+
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF uploads are supported.")
 
@@ -46,17 +62,6 @@ async def upload(
         raise HTTPException(status_code=400, detail="File too large. Max 50MB.")
     if not file_bytes.startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="Invalid PDF file format.")
-
-    try:
-        stored_document = store_uploaded_pdf(file.filename, file_bytes)
-    except pypdf.errors.EmptyFileError:
-        raise HTTPException(status_code=400, detail="Empty PDF file.")
-    except pypdf.errors.PdfReadError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid PDF: {str(exc)}")
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail="Failed to store uploaded PDF.") from exc
 
     user_role = normalize_role(current_user.role)
     portal_role = resolve_portal_role(current_user)
@@ -79,6 +84,61 @@ async def upload(
     else:
         document_type = "user_upload"  # personal document
 
+    normalized_metadata = normalize_metadata_payload(
+        visibility=normalized_visibility,
+        document_type=document_type,
+        uploaded_by=current_user.id,
+    )
+    document_hash = compute_document_hash(file_bytes)
+
+    duplicate_check = detect_duplicates(
+        session=db,
+        file_bytes=file_bytes,
+        document_hash=document_hash,
+        tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
+        document_type=document_type,
+    )
+    if duplicate_check.is_duplicate:
+        try:
+            from backend.core.metrics import metrics_collector
+            metrics_collector.record_ingestion_duplicate()
+        except Exception:
+            pass
+        log_event(
+            "upload_duplicate_rejected",
+            user_id=current_user.id,
+            document_hash=document_hash,
+            duplicate_reason=duplicate_check.reason,
+            duplicate_document_id=duplicate_check.existing_document_id,
+            similarity=round(float(duplicate_check.similarity or 0.0), 4),
+            idempotency_key=str(idempotency_key or "").strip(),
+        )
+        message = (
+            "Duplicate document upload rejected."
+            if not idempotency_key
+            else "Duplicate document detected for idempotent upload."
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": message,
+                "duplicate_reason": duplicate_check.reason,
+                "existing_document_id": str(duplicate_check.existing_document_id or ""),
+                "similarity": round(float(duplicate_check.similarity or 0.0), 4),
+            },
+        )
+
+    try:
+        stored_document = store_uploaded_pdf(file.filename, file_bytes)
+    except pypdf.errors.EmptyFileError:
+        raise HTTPException(status_code=400, detail="Empty PDF file.")
+    except pypdf.errors.PdfReadError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid PDF: {str(exc)}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to store uploaded PDF.") from exc
+
     try:
         document_record = upsert_document(
             filename=stored_document["stored_filename"],
@@ -88,8 +148,18 @@ async def upload(
             local_source_path=stored_document["local_path"],
             embedding_status=DOCUMENT_STATUS_INDEXING,
             uploaded_by=current_user.id,
-            document_type=document_type,
+            document_type=normalized_metadata["document_type"],
             file_size=len(file_bytes),
+            vector_collection=VECTOR_COLLECTION_NAME,
+            document_hash=document_hash,
+            tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
+            request_id=request_id,
+            source="upload_route",
+            db=db,
+        )
+        update_embedding_result(
+            document_record.filename,
+            embedding_status=DOCUMENT_STATUS_INDEXING,
             vector_collection=VECTOR_COLLECTION_NAME,
             db=db,
         )
@@ -101,15 +171,6 @@ async def upload(
         db.rollback()
         cleanup_failed_upload(stored_document)
         raise HTTPException(status_code=500, detail="Failed to save uploaded document metadata.") from exc
-
-    try:
-        update_embedding_result(document_record.filename, embedding_status=DOCUMENT_STATUS_INDEXING, vector_collection=VECTOR_COLLECTION_NAME, db=db)
-        db.commit()
-        refresh_document_runtime_cache()
-        db.refresh(document_record)
-        invalidate_response_caches()
-    except Exception:
-        db.rollback()
 
     try:
         register_document_context(
@@ -130,6 +191,10 @@ async def upload(
         document_mode=normalized_document_mode,
         document_type=document_type,
         visibility=normalized_visibility,
+        idempotency_key=str(idempotency_key or "").strip(),
+        request_id=request_id,
+        document_hash=document_hash,
+        ingestion_latency_ms=round((time.perf_counter() - ingestion_started) * 1000, 2),
         filename=document_record.filename,
         document_id=document_record.id,
     )
@@ -142,6 +207,8 @@ async def upload(
         stored_document,
         tenant_id=str(getattr(current_user, "tenant_id", None) or "default"),
         file_bytes=file_bytes,
+        request_id=request_id,
+        source="upload_route",
     )
 
     return {

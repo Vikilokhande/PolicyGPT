@@ -28,6 +28,13 @@ import logging
 import time
 import uuid
 
+from backend.core.query_activity import (
+    query_active_count,
+    query_pause_reason,
+    query_pause_sleep_seconds,
+    query_traffic_active,
+)
+from backend.core.vector_activity import acquire_vector_write
 from backend.pdf_utils import load_document_pages_for_processing
 from backend.rag.chunking import split_policy_documents
 from backend.rag.logging_utils import log_event
@@ -43,6 +50,20 @@ from backend.rag.qdrant_resilience import get_qdrant_resilience
 from backend.rag.config import VECTOR_COLLECTION_NAME
 
 logger = logging.getLogger(__name__)
+
+
+def _wait_for_query_idle(*, document_id: str, stage: str) -> None:
+    while query_traffic_active():
+        sleep_s = query_pause_sleep_seconds()
+        log_event(
+            "INDEXING_PAUSED",
+            document_id=document_id,
+            stage=stage,
+            reason=query_pause_reason() or "query_active",
+            active_queries=query_active_count(),
+            sleep_s=sleep_s,
+        )
+        time.sleep(sleep_s)
 
 
 # ─────────────────────────── metadata stamping ────────────────────────────────
@@ -209,8 +230,6 @@ def index_uploaded_document(raw_documents) -> int:
         logger.warning("index_uploaded_document: no chunks produced — aborting.")
         return 0
 
-    _ensure_payload_indexes()
-
     target_document_id = normalize_document_id(chunks[0].metadata.get("document_id"))
     if not target_document_id:
         raise ValueError("index_uploaded_document: first chunk has no document_id")
@@ -232,41 +251,49 @@ def index_uploaded_document(raw_documents) -> int:
         chunk.metadata["chunk_id"] = cid
 
     # Step 4: Delete existing vectors (safe to redo on retry)
-    _delete_vectors_for_document(target_document_id)
-
-    # Step 5: Upsert via adapter (micro-batched, retried)
-    embed_start = time.perf_counter()
+    vector_write_token = acquire_vector_write()
     try:
-        adapter = get_vector_store_adapter()
-        adapter.add_documents(
-            chunks,
-            ids=chunk_ids,
-            document_id=target_document_id,
-            batch_id=f"idx:{target_document_id}:{request_id}",
-        )
-        embed_ms = round((time.perf_counter() - embed_start) * 1000, 2)
-        try:
-            from backend.core.metrics import metrics_collector
-            metrics_collector.record_embedding_batch(success=True, latency_ms=embed_ms)
-        except Exception:
-            pass
-    except Exception as exc:
-        embed_ms = round((time.perf_counter() - embed_start) * 1000, 2)
-        try:
-            from backend.core.metrics import metrics_collector
-            metrics_collector.record_embedding_batch(success=False, latency_ms=embed_ms)
-        except Exception:
-            pass
-        raise
+        _wait_for_query_idle(document_id=target_document_id, stage="delete_existing_vectors")
+        _delete_vectors_for_document(target_document_id)
 
-    # Step 6: Retry-safe verification via chunk IDs
-    rs = get_qdrant_resilience()
-    ok, found = rs.verify_document_indexed(
-        target_document_id,
-        chunk_ids,
-        max_attempts=3,
-        delay_s=1.5,
-    )
+        # Step 5: Upsert via adapter (micro-batched, retried)
+        embed_start = time.perf_counter()
+        try:
+            _wait_for_query_idle(document_id=target_document_id, stage="upsert_vectors")
+            adapter = get_vector_store_adapter()
+            adapter.add_documents(
+                chunks,
+                ids=chunk_ids,
+                document_id=target_document_id,
+                batch_id=f"idx:{target_document_id}:{request_id}",
+                wait=False,
+            )
+            embed_ms = round((time.perf_counter() - embed_start) * 1000, 2)
+            try:
+                from backend.core.metrics import metrics_collector
+                metrics_collector.record_embedding_batch(success=True, latency_ms=embed_ms)
+            except Exception:
+                pass
+        except Exception:
+            embed_ms = round((time.perf_counter() - embed_start) * 1000, 2)
+            try:
+                from backend.core.metrics import metrics_collector
+                metrics_collector.record_embedding_batch(success=False, latency_ms=embed_ms)
+            except Exception:
+                pass
+            raise
+
+        # Step 6: Retry-safe verification via chunk IDs
+        _wait_for_query_idle(document_id=target_document_id, stage="verify_vectors")
+        rs = get_qdrant_resilience()
+        ok, found = rs.verify_document_indexed(
+            target_document_id,
+            chunk_ids,
+            max_attempts=3,
+            delay_s=1.5,
+        )
+    finally:
+        vector_write_token.release()
 
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
 
@@ -283,6 +310,10 @@ def index_uploaded_document(raw_documents) -> int:
             f"Vector verification failed for document {target_document_id}: "
             f"expected {len(chunk_ids)} chunks, confirmed {found}."
         )
+
+    from backend.rag.bm25_index import replace_document_chunks
+
+    replace_document_chunks(target_document_id, chunks)
 
     # Step 7: Bump cache
     bump_vector_cache_version()
@@ -332,6 +363,10 @@ def delete_document_vectors(document_id: int | str) -> str:
             f"Vector cleanup failed for document {normalized}: "
             f"{remaining} entries still present after retry."
         )
+
+    from backend.rag.bm25_index import remove_document_chunks
+
+    remove_document_chunks(normalized)
 
     bump_vector_cache_version()
     log_event("VECTOR_DELETED", document_id=normalized, elapsed_ms=elapsed_ms)

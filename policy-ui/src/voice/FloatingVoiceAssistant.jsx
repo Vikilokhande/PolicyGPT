@@ -14,10 +14,8 @@ function stateLabel(state) {
   switch (state) {
     case "LISTENING":
       return "Listening";
-    case "THINKING":
-      return "Thinking";
-    case "SPEAKING":
-      return "Speaking";
+    case "PROCESSING":
+      return "Processing";
     default:
       return "Paused";
   }
@@ -30,7 +28,6 @@ export default function FloatingVoiceAssistant({ token }) {
     isEnabled,
     isListening,
     isProcessing,
-    isSpeaking,
     messages,
     mode,
     modeOptions,
@@ -42,6 +39,9 @@ export default function FloatingVoiceAssistant({ token }) {
     setMode,
     toggleAssistant,
   } = useContinuousVoiceAssistant({ token });
+  const visibleMessages = messages.filter(
+    (message) => message.role !== "assistant" || String(message.content || "").trim()
+  );
 
   return (
     <>
@@ -56,7 +56,7 @@ export default function FloatingVoiceAssistant({ token }) {
             </div>
             <h2>Voice Assistant</h2>
             <p>
-              Continuous microphone mode, early request dispatch, instant interruption, and
+              Whisper transcription, authenticated voice turns, instant interruption, and
               role-aware answers on the existing backend flow.
             </p>
           </div>
@@ -96,7 +96,7 @@ export default function FloatingVoiceAssistant({ token }) {
           </div>
 
           <div className="voiceTranscriptScroller">
-            {messages.length === 0 ? (
+            {visibleMessages.length === 0 ? (
               <div className="voiceTranscriptEmpty">
                 <div className="voiceTranscriptEmptyIcon">
                   <Bot size={22} />
@@ -108,7 +108,7 @@ export default function FloatingVoiceAssistant({ token }) {
                 </p>
               </div>
             ) : (
-              messages.map((message) => (
+              visibleMessages.map((message) => (
                 <article
                   key={message.id}
                   className={`voiceBubble voiceBubble${message.role === "user" ? "User" : "Assistant"}`}
@@ -160,10 +160,10 @@ export default function FloatingVoiceAssistant({ token }) {
           <strong>{isEnabled ? stateLabel(phase) : "Start voice"}</strong>
           <span>
             {isEnabled
-              ? isSpeaking
-                ? "Speak now to interrupt"
-                : "Continuous live conversation"
-              : "Continuous realtime mode"}
+              ? isProcessing
+                ? "Waiting for the response"
+                : "Recording this question"
+              : "Tap to record a question"}
           </span>
         </span>
       </button>
